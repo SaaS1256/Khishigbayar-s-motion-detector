@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import { ACTIVITIES, ACTIVITY_ORDER } from "@/lib/activities";
 import { fmtAgo, fmtClock, fmtDuration, fmtElapsed } from "@/lib/format";
 import type { Snapshot } from "@/lib/types";
@@ -202,30 +203,55 @@ export function LocationCard({ snap }: { snap: Snapshot }) {
 }
 
 export function AlertsCard({ snap }: { snap: Snapshot }) {
+  const [busy, setBusy] = useState<string | null>(null);
+  const [done, setDone] = useState<Set<string>>(new Set());
+  const isAck = (a: Snapshot["alerts"][number]) => a.acknowledged || done.has(a.id);
+  const open = snap.alerts.filter((a) => !isAck(a)).length;
+
+  async function dismiss(deviceId: string, id: string) {
+    setBusy(id);
+    const r = await fetch("/api/alerts", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ deviceId, id }) }).catch(() => null);
+    if (r?.ok) setDone((s) => new Set(s).add(id));
+    setBusy(null);
+  }
+
   return (
     <Card>
-      <CardHeader icon={<Bell size={18} />} title="Анхааруулга" color="#141414" meta={`${snap.alerts.length}`} />
+      <CardHeader icon={<Bell size={18} />} title="Анхааруулга" color="#141414" meta={`${open}`} />
       {snap.alerts.length ? (
         <ul className="space-y-2">
-          {snap.alerts.slice(0, 4).map((a) => (
-            <li key={a.id} className="flex items-start gap-3 rounded-2xl bg-[#ff3b30]/8 p-3">
-              <span className="mt-0.5 text-[#ff3b30]"><ActivityIcon activity="fall" size={18} /></span>
-              <div className="min-w-0">
-                <p className="text-[14px] font-semibold">{a.message}</p>
-                <p className="tabular text-[12px] text-muted">
-                  {fmtClock(a.t)} · {fmtAgo(snap.now - a.t)}
-                  {a.gps && (
-                    <>
-                      {" · "}
-                      <a href={mapsUrl(a.gps)} target="_blank" rel="noreferrer" className="font-medium text-[#2a61fd] hover:opacity-80">
-                        газрын зураг
-                      </a>
-                    </>
-                  )}
-                </p>
-              </div>
-            </li>
-          ))}
+          {snap.alerts.slice(0, 4).map((a) => {
+            const ack = isAck(a);
+            return (
+              <li key={a.id} className={`flex items-start gap-3 rounded-2xl p-3 ${ack ? "bg-fill opacity-60" : "bg-[#ff3b30]/8"}`}>
+                <span className={`mt-0.5 ${ack ? "text-muted" : "text-[#ff3b30]"}`}><ActivityIcon activity="fall" size={18} /></span>
+                <div className="min-w-0 flex-1">
+                  <p className="text-[14px] font-semibold">{a.message}</p>
+                  <p className="tabular text-[12px] text-muted">
+                    {fmtClock(a.t)} · {fmtAgo(snap.now - a.t)}
+                    {a.gps && (
+                      <>
+                        {" · "}
+                        <a href={mapsUrl(a.gps)} target="_blank" rel="noreferrer" className="font-medium text-[#2a61fd] hover:opacity-80">
+                          газрын зураг
+                        </a>
+                      </>
+                    )}
+                    {ack && " · шалгасан"}
+                  </p>
+                </div>
+                {!ack && (
+                  <button
+                    onClick={() => dismiss(a.deviceId, a.id)}
+                    disabled={busy === a.id}
+                    className="shrink-0 rounded-[10px] bg-card px-2.5 py-1.5 text-[12px] font-medium text-muted ring-1 ring-sep transition hover:text-ink disabled:opacity-50"
+                  >
+                    Худал дохио
+                  </button>
+                )}
+              </li>
+            );
+          })}
         </ul>
       ) : (
         <div className="flex items-center gap-3 rounded-2xl bg-fill p-3 text-[14px]">

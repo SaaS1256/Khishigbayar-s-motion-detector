@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events";
 import { ACTIVITIES } from "../activities";
 import type { Activity, DeviceResponse, FeatureIngestPayload, IngestPayload, Prediction, SensorSample, Snapshot } from "../types";
 import { createClassifier, ForestClassifier, type Classifier } from "./classifier";
-import { decodeFeatures } from "./features";
+import { decodeFeatures, MAG_STD_INDEX } from "./features";
 import { getPhoneLocation, newestGps } from "./location";
 import { queueAlert } from "./push";
 import { getRepository, type MemoryRepository } from "./store";
@@ -29,12 +29,31 @@ const TRANSITION_P = 0.5;
 /**
  * Уналтын баталгаажуулалт (худал анхааруулгаас сэргийлнэ):
  *  1) ML-ийн харсан хэсэгт 2 g-ээс их цохилт байх ёстой;
- *  2) дараагийн 1.5 сек-д алхах / гүйх / зогсох гарвал хүн босоод явсан гэж үзэж цуцална.
+ *  2) дараагийн 5 сек-д алхах / гүйх / зогсох гарвал хүн босоод явсан гэж үзэж цуцална;
+ *  3) цохилтын яг өмнө тайван байсан бол (≤10 сек) өмнөх ба дараах байрлалыг (хүндийн хүчний чиглэл) харьцуулна:
+ *     25°-аас бага өөрчлөгдсөн бол хүн биш, бугуйвч байрандаа цохиулсан (ширээ мөргөх, USB салгах) гэж үзнэ.
+ *     Цохилтын өмнө хөдөлж байсан (алхаж явсан) бол энэ шалгалт хамаарахгүй.
  * Баталгаажсан уналт нь хүн босох (зогсох/алхах) хүртэл "Уналт" хэвээр үлдэнэ.
  */
 const FALL_MIN_G = 2.0;
-const FALL_CONFIRM_MS = 1500;
+const FALL_CONFIRM_MS = 5000;
+const PRE_REST_MS = 10_000;
+const SAME_POSE_DEG = 25;
+const CALM_MAG_STD = 0.04;
 const UPRIGHT: Activity[] = ["walking", "running", "standing"];
+
+/** Цонхны дундаж хурдатгал (≈ хүндийн хүчний чиглэл) ба тайван эсэх */
+export interface Pose {
+  g: [number, number, number];
+  calm: boolean;
+}
+function angleDeg(a: [number, number, number], b: [number, number, number]) {
+  const na = Math.hypot(...a);
+  const nb = Math.hypot(...b);
+  if (!na || !nb) return 180;
+  const c = (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) / (na * nb);
+  return (Math.acos(Math.min(1, Math.max(-1, c))) * 180) / Math.PI;
+}
 
 export interface Stab {
   stable: Activity | null;
@@ -42,6 +61,10 @@ export interface Stab {
   since: number;
   fallAt: number | null;
   fallConf: number;
+  /** Сүүлийн тайван цонхны байрлал */
+  rest?: { t: number; g: [number, number, number] } | null;
+  /** Цохилтын яг өмнөх тайван байрлал (≤10 сек) */
+  pre?: { t: number; g: [number, number, number] } | null;
 }
 
 const g = globalThis as unknown as {
@@ -66,7 +89,7 @@ export function setStab(deviceId: string, st: Stab | undefined) {
   else stabState.delete(deviceId);
 }
 
-function stabilize(p: Prediction, peakG: number): { pred: Prediction; fallConfirmed: boolean } {
+function stabilize(p: Prediction, peakG: number, pose?: Pose): { pred: Prediction; fallConfirmed: boolean } {
   const st: Stab = stabState.get(p.deviceId) ?? { stable: null, cand: null, since: 0, fallAt: null, fallConf: 0 };
   const raw = p.activity;
   let fallConfirmed = false;
@@ -74,15 +97,25 @@ function stabilize(p: Prediction, peakG: number): { pred: Prediction; fallConfir
   if (raw === "fall" && peakG >= FALL_MIN_G && st.fallAt === null && st.stable !== "fall") {
     st.fallAt = p.t;
     st.fallConf = p.confidence;
+    st.pre = st.rest && p.t - st.rest.t <= PRE_REST_MS ? st.rest : null;
   }
+  if (pose?.calm) st.rest = { t: p.t, g: pose.g };
   if (st.fallAt !== null) {
     if (UPRIGHT.includes(raw)) {
-      st.fallAt = null;
+      st.fallAt = null; // босоод явсан
+      st.pre = null;
     } else if (p.t - st.fallAt >= FALL_CONFIRM_MS) {
-      st.stable = "fall";
-      st.cand = null;
+      // Өмнө нь тайван байсан бөгөөд байрлал нь бараг өөрчлөгдөөгүй → бугуйвч байрандаа цохиулсан, хүн унаагүй
+      const samePose = !!st.pre && !!pose?.calm && angleDeg(st.pre.g, pose.g) < SAME_POSE_DEG;
       st.fallAt = null;
-      fallConfirmed = true;
+      st.pre = null;
+      st.cand = null;
+      if (samePose) {
+        if (st.stable === null) st.stable = raw === "fall" ? "lying" : raw;
+      } else {
+        st.stable = "fall";
+        fallConfirmed = true;
+      }
     }
   } else if (raw !== "fall" && (p.transition ?? 0) < TRANSITION_P) {
     if (st.stable === null) {
@@ -131,14 +164,27 @@ export async function ingest(
   if (!raw) return null;
   // Уналтын цохилтыг ML-ийн харсан хэсэгт (сүүлийн ~1.5 сек) хайна
   const peakG = win.slice(-75).reduce((m, s) => Math.max(m, Math.hypot(s.ax, s.ay, s.az)), 0);
-  const pred = applyPrediction(raw, peakG, repo, now);
+  const pred = applyPrediction(raw, peakG, repo, now, poseOf(win.slice(-60)));
   bus.emit("update", p.deviceId);
   return pred;
 }
 
+function poseOf(win: SensorSample[]): Pose | undefined {
+  if (win.length < 20) return undefined;
+  let x = 0, y = 0, z = 0, m = 0, m2 = 0;
+  for (const s of win) {
+    x += s.ax; y += s.ay; z += s.az;
+    const a = Math.hypot(s.ax, s.ay, s.az);
+    m += a; m2 += a * a;
+  }
+  const n = win.length;
+  const std = Math.sqrt(Math.max(0, m2 / n - (m / n) ** 2));
+  return { g: [x / n, y / n, z / n], calm: std < CALM_MAG_STD };
+}
+
 /** Ангиллын дараах нийтлэг алхам: тогтворжуулах → хадгалах → уналтын анхааруулга */
-function applyPrediction(raw: Prediction, peakG: number, repo: MemoryRepository, now: number): Prediction {
-  const { pred, fallConfirmed } = stabilize(raw, peakG);
+function applyPrediction(raw: Prediction, peakG: number, repo: MemoryRepository, now: number, pose?: Pose): Prediction {
+  const { pred, fallConfirmed } = stabilize(raw, peakG, pose);
   repo.addPrediction(pred);
 
   if (fallConfirmed && now - (lastFall.get(raw.deviceId) ?? 0) > 30_000) {
@@ -198,7 +244,9 @@ export async function ingestFeatures(
     // Хугацаа ухрахгүй (сегментийн тооцоо эвдрэхгүй)
     const t = Math.max(w.t, lastT);
     lastT = t;
-    last = applyPrediction(forest.predictFeatures(p.deviceId, t, feats), Number(w.pk) || 0, repo, now);
+    // Шинж чанар 0/6/12 = ax/ay/az-ийн дундаж, 37 = |a|-ийн std (lib/server/features.ts)
+    const pose: Pose = { g: [feats[0], feats[6], feats[12]], calm: feats[MAG_STD_INDEX] < CALM_MAG_STD };
+    last = applyPrediction(forest.predictFeatures(p.deviceId, t, feats), Number(w.pk) || 0, repo, now, pose);
   }
   bus.emit("update", p.deviceId);
   return last;

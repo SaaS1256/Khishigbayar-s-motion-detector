@@ -1,13 +1,14 @@
 import { NextResponse } from "next/server";
 import { requireSession } from "@/lib/server/guard";
-import { bus } from "@/lib/server/pipeline";
+import { bus, getStab, setStab } from "@/lib/server/pipeline";
+import { cloudAckAlert, cloudEnabled } from "@/lib/server/cloud";
 import { getRepository } from "@/lib/server/store";
 
 export const dynamic = "force-dynamic";
 
 /**
  * POST /api/alerts  { deviceId, id }
- * Асран хамгаалагч анхааруулгатай танилцсаныг тэмдэглэнэ. Веб самбар SSE-ээр шууд шинэчлэгдэнэ.
+ * Асран хамгаалагч анхааруулгыг «Худал дохио» / шалгасан гэж тэмдэглэнэ. Веб самбар шууд шинэчлэгдэнэ.
  */
 export async function POST(req: Request) {
   const denied = await requireSession();
@@ -22,7 +23,16 @@ export async function POST(req: Request) {
   if (!body?.deviceId || !body.id) {
     return NextResponse.json({ ok: false, error: "deviceId, id шаардлагатай" }, { status: 400 });
   }
+  if (cloudEnabled) {
+    const ok = await cloudAckAlert(body.deviceId, body.id);
+    return NextResponse.json({ ok }, { status: ok ? 200 : 404 });
+  }
   const ok = getRepository().ackAlert(body.deviceId, body.id);
-  if (ok) bus.emit("update", body.deviceId);
+  if (ok) {
+    // «Худал дохио» → "Уналт" төлвөөс гаргана (OLED дээрх АНХААР! арилна)
+    const st = getStab(body.deviceId);
+    if (st?.stable === "fall") setStab(body.deviceId, { ...st, stable: null, cand: null });
+    bus.emit("update", body.deviceId);
+  }
   return NextResponse.json({ ok }, { status: ok ? 200 : 404 });
 }

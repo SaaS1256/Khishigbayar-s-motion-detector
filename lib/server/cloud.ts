@@ -158,6 +158,18 @@ async function resolveDevice(deviceId: string | null): Promise<{ id: string | nu
   return { id, blob, loc };
 }
 
+/** Асран хамгаалагч «Худал дохио» гэж тэмдэглэх: анхааруулгыг шалгасан болгож, "Уналт" төлвөөс гаргана */
+export async function cloudAckAlert(deviceId: string, alertId: string): Promise<boolean> {
+  const blob = await redis!.get<Blob>(devKey(deviceId));
+  const a = blob?.alerts.find((x) => x.id === alertId);
+  if (!blob || !a) return false;
+  a.acknowledged = true;
+  if (blob.stab?.stable === "fall") blob.stab = { ...blob.stab, stable: null, cand: null };
+  if (blob.pred?.activity === "fall") blob.pred = { ...blob.pred, activity: "lying" };
+  await redis!.set(devKey(deviceId), blob, { ex: TTL });
+  return true;
+}
+
 /** Утас (OwnTracks) → POST /api/location: сүүлийн байршлыг хадгална (1 команд) */
 export async function cloudSetLocation(fix: GpsFix) {
   await redis!.set(LOC_KEY, fix, { ex: 30 * 86_400 });
