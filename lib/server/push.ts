@@ -196,8 +196,8 @@ export async function notifyAlerts(alerts: Alert[]): Promise<{ sent: number; fai
   for (const a of alerts) {
     const where = a.gps ? ` · байршил ±${a.gps.accuracy ?? "?"} м` : "";
     const data = {
-      title: "⚠️ Уналт илэрлээ",
-      body: `${clock(a.t)} · ${a.deviceId}${where}. Дарж самбарыг нээнэ үү.`,
+      title: "⚠️ Анхааруулга эмээ унасан",
+       body: `${clock(a.t)} цагт${where}. дарж эмээгийн байршлыг хар.`,
       tag: `fall-${a.id}`,
       url: "/",
       urgent: true,
