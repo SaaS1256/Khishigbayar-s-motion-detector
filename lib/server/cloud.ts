@@ -2,9 +2,10 @@ import { Redis } from "@upstash/redis";
 import { emptyDurations } from "../activities";
 import type { Activity, Alert, DeviceResponse, DeviceStatus, FeatureIngestPayload, GpsFix, IngestPayload, Prediction, SensorSample, Segment, Snapshot } from "../types";
 import { alignClock, type DeviceClock } from "./clock";
-import { buildSnapshot, getStab, ingest, ingestFeatures, lastFall, setStab, startOfToday, toDeviceResponse, type Stab } from "./pipeline";
+import { buildSnapshot, getStab, ingest, ingestFeatures, lastFall, offlineAfter, setStab, startOfToday, toDeviceResponse, type Stab } from "./pipeline";
 import { MemoryRepository } from "./store";
 import { decodeRaw } from "./rawsig";
+import { newestGps } from "./location";
 
 /**
  * Үүлэн горим (Vercel + Upstash Redis).
@@ -28,8 +29,12 @@ const KEEP_SAMPLES_MS = 3_000; // ангиллын цонх 2 сек + нөөц
 const KEEP_SEGMENTS = 60; // timeline-д харуулах тоо
 const TTL = 7 * 24 * 3600; // сек
 const ACTIVE_KEY = "mc:active";
-/** Самбар нээлттэй эсэх (15 сек амьдарна) — төхөөрөмжид түүхий дохио илгээх эсэхийг хэлнэ */
+/** Самбар нээлттэй эсэх (25 сек амьдарна) — төхөөрөмжид түүхий дохио илгээх эсэхийг хэлнэ */
 const VIEWER_KEY = "mc:viewer";
+const VIEWER_TTL_S = 25;
+const VIEWER_MARK_MS = 10_000;
+/** Hotspot цацаж буй утасны сүүлийн байршил (OwnTracks) */
+const LOC_KEY = "mc:loc";
 const devKey = (id: string) => `mc:dev:${id}`;
 const segKey = (id: string, day: number) => `mc:segs:${id}:${day}`;
 
@@ -79,12 +84,15 @@ function overlap(seg: Segment, a: number, b: number) {
 /** ESP32 → POST /api/ingest (үүлэн горим): түүхий хэмжилт эсвэл шинж чанарын багц */
 export async function cloudIngest(body: IngestPayload | FeatureIngestPayload): Promise<DeviceResponse> {
   const id = body.deviceId;
-  // Төхөөрөмжийн төлөв + "самбар нээлттэй юу" — нэг MGET (нэг команд)
-  const [prev, viewer] = await redis!.mget<[Blob | null, unknown]>(devKey(id), VIEWER_KEY);
+  // Төхөөрөмжийн төлөв + "самбар нээлттэй юу" + утасны байршил — нэг MGET (нэг команд)
+  const [prev, viewer, loc] = await redis!.mget<[Blob | null, unknown, GpsFix | null]>(devKey(id), VIEWER_KEY, LOC_KEY);
   const now = Date.now();
   const day = startOfToday(now);
 
   const repo = load(prev);
+  // Уналтын анхааруулгад утасны хамгийн сүүлийн байршлыг хавсаргана
+  const gpsNow = newestGps(prev?.gps, loc);
+  if (gpsNow) repo.setGps(id, gpsNow);
   if (prev?.lastFall) lastFall.set(id, prev.lastFall);
   setStab(id, prev?.stab);
   let pred: Prediction | null;
@@ -136,31 +144,39 @@ export async function cloudIngest(body: IngestPayload | FeatureIngestPayload): P
   };
   writes.push(redis!.set(devKey(id), blob, { ex: TTL }));
   // Шинэ эсвэл дахин холбогдсон төхөөрөмжийг "идэвхтэй" болгоно (байнга бичихгүй — командын тоо хэмнэнэ)
-  if (!prev || now - prev.device.lastSeen > 30_000) writes.push(redis!.set(ACTIVE_KEY, id, { ex: TTL }));
+  if (!prev || now - prev.device.lastSeen > offlineAfter(prev.device)) writes.push(redis!.set(ACTIVE_KEY, id, { ex: TTL }));
   await Promise.all(writes);
   return toDeviceResponse(pred ?? prev?.pred ?? null, Boolean(viewer));
 }
 
-async function resolveDevice(deviceId: string | null): Promise<{ id: string | null; blob: Blob | null }> {
+async function resolveDevice(deviceId: string | null): Promise<{ id: string | null; blob: Blob | null; loc: GpsFix | null }> {
   const id = deviceId || (await redis!.get<string>(ACTIVE_KEY));
-  if (!id) return { id: null, blob: null };
-  return { id, blob: await redis!.get<Blob>(devKey(id)) };
+  if (!id) return { id: null, blob: null, loc: null };
+  const [blob, loc] = await redis!.mget<[Blob | null, GpsFix | null]>(devKey(id), LOC_KEY);
+  return { id, blob, loc };
+}
+
+/** Утас (OwnTracks) → POST /api/location: сүүлийн байршлыг хадгална (1 команд) */
+export async function cloudSetLocation(fix: GpsFix) {
+  await redis!.set(LOC_KEY, fix, { ex: 30 * 86_400 });
 }
 
 /** Веб → GET /api/live?device=<id>&since=<t>: хураангуй төлөв + шинэ хэмжилтүүд */
 let viewerMarkedAt = 0;
 
-export async function cloudLive(deviceId: string | null, since: number) {
-  // Самбар нээлттэйг төхөөрөмжид мэдэгдэнэ (instance бүрээс 5 сек-д нэг удаа л бичнэ — команд хэмнэнэ)
+/** watch = true: хэрэглэгч самбарыг идэвхтэй харж байна → төхөөрөмж дохиог 2 сек тутам илгээнэ */
+export async function cloudLive(deviceId: string | null, since: number, watch = true) {
+  // instance бүрээс 10 сек-д нэг удаа л бичнэ (25 сек амьдарна) — команд хэмнэнэ
   const now = Date.now();
-  if (now - viewerMarkedAt > 5_000) {
+  if (watch && now - viewerMarkedAt > VIEWER_MARK_MS) {
     viewerMarkedAt = now;
-    await redis!.set(VIEWER_KEY, 1, { ex: 15 });
+    await redis!.set(VIEWER_KEY, 1, { ex: VIEWER_TTL_S });
   }
-  const { id, blob } = await resolveDevice(deviceId);
+  const { id, blob, loc } = await resolveDevice(deviceId);
   if (!id || !blob) return { deviceId: null, snap: buildSnapshot(null, new MemoryRepository()), samples: [] as SensorSample[] };
   const repo = load(blob);
   const snap: Snapshot = buildSnapshot(id, repo);
+  snap.gps = newestGps(blob.gps, loc);
   if (blob.carry.day === startOfToday()) {
     for (const k of Object.keys(snap.today) as Activity[]) snap.today[k] += blob.carry.totals[k] ?? 0;
   }

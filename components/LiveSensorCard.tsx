@@ -141,7 +141,7 @@ interface Readout {
 }
 
 export function LiveSensorCard() {
-  const { stream, snap, ws } = useLive();
+  const { stream, snap, ws, saving, wake } = useLive();
   const [editing, setEditing] = useState(false);
   const [secure, setSecure] = useState(false); // HTTPS (deploy хийсэн) хуудас уу
   useEffect(() => setSecure(window.location.protocol === "https:"), []);
@@ -162,7 +162,8 @@ export function LiveSensorCard() {
         hz = span > 0 ? ((n - 1 - from) * 1000) / span : 0;
       }
       setSrc(st.source);
-      setRo({ s: last, hz, stale: !last || performance.now() - st.arrivedAt > 3000 });
+      // Интернэтээр 2 сек тутам багцаар ирдэг тул "алга" гэж үзэх хугацааг багцын давтамжаар тохируулна
+      setRo({ s: last, hz, stale: !last || performance.now() - st.arrivedAt > Math.max(3000, st.gap * 2.5) });
     }, 100);
     return () => clearInterval(id);
   }, [stream]);
@@ -184,7 +185,7 @@ export function LiveSensorCard() {
         meta={
           <span className="flex items-center gap-1.5">
             <i className={`h-2 w-2 rounded-full ${ro.stale ? "bg-muted" : "animate-pulse bg-[#2a61fd]"}`} />
-            {ro.stale ? "Дохио алга" : `${Math.round(ro.hz)} Hz`} · {devName}
+            {ro.stale ? (saving ? "Хэмнэлт" : secure && snap?.device?.online ? "Дохио хүлээж байна" : "Дохио алга") : `${Math.round(ro.hz)} Hz`} · {devName}
           </span>
         }
       />
@@ -210,7 +211,26 @@ export function LiveSensorCard() {
         <span>Хурдатгал (g) · дээр</span>
         <span>Эргэлт (°/s) · доор · сүүлийн 8 сек</span>
       </div>
-      <canvas ref={canvas} className="mt-1 block h-72 w-full" />
+      <div className="relative">
+        <canvas ref={canvas} className="mt-1 block h-72 w-full" />
+        {secure && ro.stale && (saving || snap?.device?.online) && (
+          <div className="absolute inset-0 grid place-items-center">
+            {saving ? (
+              <button
+                onClick={wake}
+                className="rounded-xl bg-card px-4 py-3 text-center text-[13px] shadow-sm ring-1 ring-sep transition hover:ring-[#2a61fd]"
+              >
+                <b className="block text-[14px] text-ink">Хэмнэлтийн горим</b>
+                <span className="text-muted">5 мин хөдөлгөөнгүй тул дохио түр зогссон — дарж үргэлжлүүлэх</span>
+              </button>
+            ) : (
+              <p className="rounded-xl bg-card px-4 py-3 text-center text-[13px] text-muted shadow-sm ring-1 ring-sep">
+                Бугуйвч дохиогоо илгээж эхлэх хүртэл ≤30 сек хүлээнэ үү…
+              </p>
+            )}
+          </div>
+        )}
+      </div>
 
       <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-sep pt-3 text-[12px] text-muted">
         <span
@@ -222,7 +242,7 @@ export function LiveSensorCard() {
         </span>
         <span>
           {secure
-            ? "Интернэтээр: ESP32 → сервер → веб (≈0.5 сек)"
+            ? "Интернэтээр: ESP32 → сервер → веб (≈2 сек хоцролт, 25 Hz)"
             : ws.url
               ? `${ws.url} · ${WS_LABEL[ws.state]}`
               : "ESP32-ийн IP хүлээж байна"}

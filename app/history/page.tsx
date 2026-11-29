@@ -59,7 +59,10 @@ export default function HistoryPage() {
         .then(setData)
         .catch(() => {});
     load();
-    const id = setInterval(load, 10_000);
+    // Түүх удаан өөрчлөгддөг — минут тутам, таб далд үед асуухгүй (Redis-ийн команд хэмнэнэ)
+    const id = setInterval(() => {
+      if (document.visibilityState === "visible") load();
+    }, 60_000);
     return () => clearInterval(id);
   }, []);
 

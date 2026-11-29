@@ -21,12 +21,20 @@ export interface SampleStream {
 }
 
 const BUFFER_MS = 12_000;
+/** Үүлэн горим: идэвхтэй харж байхад 2 сек тутам; 5 мин хөдөлгөөнгүй бол хэмнэлтийн горим (20 сек, дохиогүй) */
+const CLOUD_ACTIVE_MS = 2_000;
+const CLOUD_IDLE_MS = 20_000;
+const IDLE_AFTER_MS = 5 * 60_000;
 
 interface LiveCtx {
   snap: Snapshot | null;
   conn: Conn;
   stream: React.RefObject<SampleStream>;
   ws: { state: WsState; url: string | null; manual: string; setManual: (v: string) => void };
+  /** Интернэт горимд хэмнэлт идэвхтэй (таб далд эсвэл 5 мин хөдөлгөөнгүй) — дохио түр зогссон */
+  saving: boolean;
+  /** Хэмнэлтийг цуцалж дохиог дахин эхлүүлэх */
+  wake: () => void;
 }
 const Ctx = createContext<LiveCtx | null>(null);
 
@@ -70,6 +78,8 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
   const [wsState, setWsState] = useState<WsState>("off");
   const [manual, setManualState] = useState("");
   const poll = useRef<ReturnType<typeof setInterval> | null>(null);
+  const [saving, setSaving] = useState(false);
+  const wakeRef = useRef<() => void>(() => {});
 
   useEffect(() => {
     let es: EventSource | null = null;
@@ -97,15 +107,28 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
       pushSamples(stream.current, "sse:" + deviceId, "sse", samples);
     };
 
-    // Үүлэн (Vercel) горим: /api/live-аас 1 сек тутам хураангуй төлөв + шинэ хэмжилт авна
+    // Үүлэн (Vercel) горим: /api/live-аас хураангуй төлөв + шинэ хэмжилт авна.
+    // Redis-ийн үнэгүй хязгаарт багтаахын тулд: таб далд бол огт асуухгүй, 5 мин хөдөлгөөнгүй бол
+    // 20 сек тутам дохиогүй (watch=0) асууна, идэвхтэй үед 2 сек тутам (watch=1 → төхөөрөмж дохио илгээнэ).
     let cloudTimer: ReturnType<typeof setTimeout> | null = null;
+    let cloudMode = false;
+    let inflight = false;
+    let kicked = false;
     let cloudDevice: string | null = null;
+    let lastActive = Date.now();
+    const isActive = () => document.visibilityState === "visible" && Date.now() - lastActive < IDLE_AFTER_MS;
     const cloudPoll = async () => {
-      if (closed) return;
+      cloudTimer = null;
+      if (closed || inflight) return;
+      if (document.visibilityState !== "visible") return; // далд таб: visibilitychange дээр дахин эхэлнэ
+      inflight = true;
+      kicked = false;
+      const watch = isActive();
+      setSaving(!watch);
       const st = stream.current;
       const since = st.source === "sse" && st.deviceId === "sse:" + cloudDevice ? st.lastT : 0;
       try {
-        const q = new URLSearchParams({ since: String(since) });
+        const q = new URLSearchParams({ since: String(since), watch: watch ? "1" : "0" });
         if (cloudDevice) q.set("device", cloudDevice);
         const r = await fetch(`/api/live?${q}`, { cache: "no-store" });
         if (r.status === 401) return toLogin();
@@ -119,10 +142,39 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
       } catch {
         setConn("reconnecting");
       }
-      // Төхөөрөмж самбар нээлттэй үед 1 сек тутам илгээдэг → 1 сек тутам асуухад хангалттай (Redis-ийн команд хэмнэнэ)
-      cloudTimer = setTimeout(cloudPoll, 1000);
+      inflight = false;
+      if (closed || cloudTimer) return;
+      // Асуулт явж байх хооронд хэрэглэгч сэрсэн бол шууд дахин асууна
+      cloudTimer = setTimeout(cloudPoll, kicked ? 0 : watch ? CLOUD_ACTIVE_MS : CLOUD_IDLE_MS);
     };
-
+    const kick = () => {
+      if (!cloudMode || closed) return;
+      if (inflight) {
+        kicked = true;
+        return;
+      }
+      if (cloudTimer) clearTimeout(cloudTimer);
+      cloudTimer = null;
+      void cloudPoll();
+    };
+    const onActivity = () => {
+      const wasIdle = Date.now() - lastActive >= IDLE_AFTER_MS;
+      lastActive = Date.now();
+      if (wasIdle) kick(); // хэмнэлтээс сэрэхэд шууд асууна
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        lastActive = Date.now();
+        kick();
+      }
+    };
+    wakeRef.current = () => {
+      lastActive = Date.now();
+      kick();
+    };
+    const activityEvents = ["pointerdown", "keydown", "wheel", "touchstart", "scroll"] as const;
+    activityEvents.forEach((ev) => window.addEventListener(ev, onActivity, { passive: true }));
+    document.addEventListener("visibilitychange", onVisibility);
     const connect = () => {
       es = new EventSource("/api/stream");
       es.addEventListener("mode", (e) => {
@@ -130,6 +182,7 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
         es?.close();
         es = null;
         stopPolling();
+        cloudMode = true;
         if (!cloudTimer) void cloudPoll();
       });
       es.onopen = () => {
@@ -142,7 +195,7 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
       };
       es.addEventListener("samples", onSamples);
       es.onerror = () => {
-        if (cloudTimer) {
+        if (cloudMode) {
           es?.close();
           return; // үүлэн горимд SSE хэрэглэхгүй
         }
@@ -158,6 +211,8 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
       es?.close();
       stopPolling();
       if (cloudTimer) clearTimeout(cloudTimer);
+      activityEvents.forEach((ev) => window.removeEventListener(ev, onActivity));
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, []);
 
@@ -223,7 +278,7 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
   }, [wsUrl]);
 
   return (
-    <Ctx.Provider value={{ snap, conn, stream, ws: { state: wsState, url: wsUrl, manual, setManual } }}>
+    <Ctx.Provider value={{ snap, conn, stream, ws: { state: wsState, url: wsUrl, manual, setManual }, saving, wake: () => wakeRef.current() }}>
       {children}
     </Ctx.Provider>
   );

@@ -155,28 +155,49 @@ export function TimelineCard({ snap }: { snap: Snapshot }) {
   );
 }
 
+/** Google Maps-д нээх холбоос (утсанд апп нь шууд нээгдэнэ) */
+export const mapsUrl = (g: { lat: number; lng: number }) => `https://www.google.com/maps?q=${g.lat},${g.lng}`;
+
 export function LocationCard({ snap }: { snap: Snapshot }) {
   const g = snap.gps;
-  const d = 0.004;
+  // Нарийвчлалаас хамаарч зургийн хүрээ (≈ 300 м – 3 км)
+  const r = Math.min(Math.max((g?.accuracy ?? 50) * 4, 300), 3000);
+  const dLat = r / 111_000;
+  const dLng = g ? r / (111_000 * Math.cos((g.lat * Math.PI) / 180)) : 0;
+  const src = g?.source === "phone" ? "утас" : g?.source === "device" ? "бугуйвч" : undefined;
   return (
     <Card className="overflow-hidden !p-0">
       <div className="p-5 pb-3">
-        <CardHeader icon={<Pin size={18} />} title="Байршил" color="#141414" meta={g ? fmtAgo(snap.now - g.t) : undefined} />
+        <CardHeader
+          icon={<Pin size={18} />}
+          title="Байршил"
+          color="#141414"
+          meta={g ? `${fmtAgo(snap.now - g.t)}${src ? ` · ${src}` : ""}` : undefined}
+        />
         {g ? (
-          <p className="tabular text-[15px] font-medium">
-            {g.lat.toFixed(5)}° N, {g.lng.toFixed(5)}° E
-            {g.accuracy && <span className="ml-2 text-[13px] font-normal text-muted">±{g.accuracy} м</span>}
-          </p>
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <p className="tabular text-[15px] font-medium">
+              {g.lat.toFixed(5)}, {g.lng.toFixed(5)}
+              {g.accuracy ? <span className="ml-2 text-[13px] font-normal text-muted">±{g.accuracy} м</span> : null}
+            </p>
+            <a href={mapsUrl(g)} target="_blank" rel="noreferrer" className="text-[13px] font-semibold text-[#2a61fd] hover:opacity-80">
+              Google Maps-д нээх →
+            </a>
+          </div>
         ) : (
-          <p className="text-[13px] text-muted">GPS өгөгдөл хүлээж байна…</p>
+          <p className="text-[13px] text-muted">
+            Байршил алга. Hotspot цацаж буй утсанд үнэгүй <b className="text-ink">OwnTracks</b> апп суулгаж холбоход энд газрын зураг
+            гарна (заавар: Төхөөрөмж хуудас).
+          </p>
         )}
       </div>
       {g && (
         <iframe
+          key={`${g.lat},${g.lng}`}
           title="Байршлын зураг"
-          className="h-56 w-full border-0"
+          className="h-60 w-full border-0"
           loading="lazy"
-          src={`https://www.openstreetmap.org/export/embed.html?bbox=${g.lng - d},${g.lat - d / 2},${g.lng + d},${g.lat + d / 2}&layer=mapnik&marker=${g.lat},${g.lng}`}
+          src={`https://www.openstreetmap.org/export/embed.html?bbox=${g.lng - dLng},${g.lat - dLat},${g.lng + dLng},${g.lat + dLat}&layer=mapnik&marker=${g.lat},${g.lng}`}
         />
       )}
     </Card>
@@ -196,7 +217,14 @@ export function AlertsCard({ snap }: { snap: Snapshot }) {
                 <p className="text-[14px] font-semibold">{a.message}</p>
                 <p className="tabular text-[12px] text-muted">
                   {fmtClock(a.t)} · {fmtAgo(snap.now - a.t)}
-                  {a.gps && ` · ${a.gps.lat.toFixed(4)}, ${a.gps.lng.toFixed(4)}`}
+                  {a.gps && (
+                    <>
+                      {" · "}
+                      <a href={mapsUrl(a.gps)} target="_blank" rel="noreferrer" className="font-medium text-[#2a61fd] hover:opacity-80">
+                        газрын зураг
+                      </a>
+                    </>
+                  )}
                 </p>
               </div>
             </li>

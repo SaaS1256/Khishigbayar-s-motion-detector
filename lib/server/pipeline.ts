@@ -3,6 +3,7 @@ import { ACTIVITIES } from "../activities";
 import type { Activity, DeviceResponse, FeatureIngestPayload, IngestPayload, Prediction, SensorSample, Snapshot } from "../types";
 import { createClassifier, ForestClassifier, type Classifier } from "./classifier";
 import { decodeFeatures } from "./features";
+import { getPhoneLocation, newestGps } from "./location";
 import { getRepository, type MemoryRepository } from "./store";
 
 // ML үйлчилгээ рүү сүүлийн 3 сек-ийг илгээнэ. service.py загварын сурсан уртаар (train2.py --window → model.window_)
@@ -10,6 +11,12 @@ import { getRepository, type MemoryRepository } from "./store";
 const WINDOW_MS = 3000;
 // Интернэт (feature) горимд төхөөрөмж тайван үед 10 сек тутам илгээдэг тул 30 сек чимээгүй бол л "offline"
 const OFFLINE_MS = 30_000;
+/** Төхөөрөмж хэр удаан чимээгүй байвал офлайн гэх вэ — интернэт горимд тайван үед 30 сек тутам илгээдэг */
+export function offlineAfter(dev: { interval?: number } | undefined) {
+  return Math.max(OFFLINE_MS, (dev?.interval ?? 0) * 2.5);
+}
+/** Өдрийн хил: Монгол цаг (UTC+8). Vercel-ийн сервер UTC-ээр ажилладаг тул тогтмол зөрүүгээр тооцно. */
+const TZ_OFFSET_MS = (Number(process.env.APP_TZ_OFFSET_MIN ?? 480) || 0) * 60_000;
 
 /**
  * Тогтворжуулалт: шинэ ангилал доорх хугацаанд тасралтгүй гарсны дараа л дэлгэц, OLED-д солигдоно.
@@ -140,7 +147,7 @@ function applyPrediction(raw: Prediction, peakG: number, repo: MemoryRepository,
       t: now,
       kind: "fall",
       message: "Уналт илэрлээ",
-      gps: repo.getGps(raw.deviceId) ?? undefined,
+      gps: newestGps(repo.getGps(raw.deviceId), getPhoneLocation()) ?? undefined,
     });
   }
   return pred;
@@ -167,8 +174,9 @@ export async function ingestFeatures(
     ip: p.ip,
     simulated: false,
     name: p.deviceId,
+    interval: Number.isFinite(p.iv) ? Math.min(Math.max(Number(p.iv), 1), 600) * 1000 : undefined,
   });
-  if (p.gps) repo.setGps(p.deviceId, { ...p.gps, t: p.gps.t ?? now });
+  if (p.gps) repo.setGps(p.deviceId, { ...p.gps, t: p.gps.t ?? now, source: "device" });
   if (raw.length) {
     // Дахин илгээгдсэн (сүлжээ тасарсны дараа) хэмжилтийг давхар нэмэхгүй
     const prevT = repo.getWindow(p.deviceId, 1).at(-1)?.t ?? -Infinity;
@@ -209,7 +217,7 @@ export function activeDeviceId(repo: MemoryRepository = getRepository()): string
   const devices = repo.listDevices();
   if (!devices.length) return null;
   const real = devices.filter((d) => !d.simulated).sort((a, b) => b.lastSeen - a.lastSeen)[0];
-  if (real && Date.now() - real.lastSeen < OFFLINE_MS) return real.deviceId;
+  if (real && Date.now() - real.lastSeen < offlineAfter(real)) return real.deviceId;
   return devices.sort((a, b) => b.lastSeen - a.lastSeen)[0].deviceId;
 }
 
@@ -222,9 +230,7 @@ export function historyDeviceId(): string | null {
 }
 
 export function startOfToday(now = Date.now()) {
-  const d = new Date(now);
-  d.setHours(0, 0, 0, 0);
-  return d.getTime();
+  return Math.floor((now + TZ_OFFSET_MS) / 86_400_000) * 86_400_000 - TZ_OFFSET_MS;
 }
 
 export function buildSnapshot(deviceId = activeDeviceId(), repo: MemoryRepository = getRepository()): Snapshot {
@@ -233,7 +239,7 @@ export function buildSnapshot(deviceId = activeDeviceId(), repo: MemoryRepositor
     return { now, device: null, current: null, currentSince: null, signal: [], today: { sitting: 0, standing: 0, walking: 0, running: 0, lying: 0, fall: 0 }, timeline: [], alerts: [], gps: null };
   }
   const dev = repo.getDevice(deviceId)!;
-  const device = { ...dev, online: now - dev.lastSeen < OFFLINE_MS };
+  const device = { ...dev, online: now - dev.lastSeen < offlineAfter(dev) };
   const since = startOfToday(now);
   const segments = repo.segments(deviceId, since);
   const last = segments[segments.length - 1];
@@ -251,6 +257,6 @@ export function buildSnapshot(deviceId = activeDeviceId(), repo: MemoryRepositor
     today: repo.durations(deviceId, since, now),
     timeline: segments.slice(-60),
     alerts: repo.alerts(deviceId, 10),
-    gps: repo.getGps(deviceId),
+    gps: newestGps(repo.getGps(deviceId), getPhoneLocation()),
   };
 }

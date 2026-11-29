@@ -1,7 +1,7 @@
 "use client";
 
 import { useLive } from "@/components/LiveProvider";
-import { AlertsCard, CurrentActivityCard, ScoresCard } from "@/components/dashboard";
+import { AlertsCard, CurrentActivityCard, LocationCard, ScoresCard } from "@/components/dashboard";
 import { LiveSensorCard } from "@/components/LiveSensorCard";
 import { PageTitle, Skeleton } from "@/components/ui";
 
@@ -31,6 +31,7 @@ export default function SummaryPage() {
           </div>
           <div className="space-y-4">
             <AlertsCard snap={snap} />
+            <LocationCard snap={snap} />
             <ScoresCard snap={snap} />
           </div>
         </div>

@@ -79,16 +79,19 @@ static const uint16_t FEAT_WINDOW   = 60;    // = загварын цонх (lib
 static const uint16_t FEAT_STEP     = 50;    // 1 сек тутам нэг цонх (цонхнууд давхцаж, завсаргүй)
 static const float    EVENT_G       = 2.0f;  // цохилт (уналтын сэжиг) — сервер дээрх FALL_MIN_G-тэй ижил
 static const uint8_t  EVENT_OFFSETS[] = {20, 30, 40};  // цохилтыг цонхны 1/3, 1/2, 2/3 орчимд байрлуулсан нэмэлт цонхнууд
-static const uint32_t SEND_STILL_MS  = 10000; // тайван үед (суух, хэвтэх …) 10 сек тутам
-static const uint32_t SEND_MOVING_MS = 2000;  // хөдөлгөөнтэй үед 2 сек тутам
-static const uint32_t SEND_EVENT_MS  = 1000;  // цохилтын дараах 4 сек: 1 сек тутам (уналтыг хурдан баталгаажуулна)
-static const uint32_t SEND_LIVE_MS   = 1000;  // хэн нэгэн самбар харж байхад (сервер "live":true) 1 сек тутам + түүхий дохио
+// Илгээх давтамж — Upstash-ийн үнэгүй багц (сард 500K команд, хүсэлт бүр 2 команд)-д багтаахаар тооцсон.
+// Цонх бүр (1 сек) алдагдахгүй — зөвхөн багцлах хугацаа өөрчлөгдөнө, түүх/ангилал ижил.
+static const uint32_t SEND_STILL_MS  = 30000; // тайван үед (суух, хэвтэх …) 30 сек тутам
+static const uint32_t SEND_MOVING_MS = 10000; // хөдөлгөөнтэй үед 10 сек тутам
+static const uint32_t SEND_AFTER_EVENT_MS = 2000; // цохилтоос хойш 20 сек: 2 сек тутам (уналтыг хурдан баталгаажуулна)
+static const uint32_t SEND_EVENT_MS  = 1000;  // цохилтын дараах эхний 4 сек: 1 сек тутам
+static const uint32_t SEND_LIVE_MS   = 2000;  // хэн нэгэн самбар харж байхад (сервер "live":true) 2 сек тутам + түүхий дохио
 static const uint8_t  RAW_DECIM      = 2;     // самбарт 50 Hz-ийн 2 хэмжилт тутмын 1 → 25 Hz (мобайл дата хэмнэнэ)
-static const uint16_t RAW_MAX        = 60;    // нэг хүсэлтэд дээд тал нь 60 хэмжилт (2.4 сек @ 25 Hz)
+static const uint16_t RAW_MAX        = 75;    // нэг хүсэлтэд дээд тал нь 75 хэмжилт (3 сек @ 25 Hz)
 static const float    MOVING_STD_G   = 0.05f; // |a|-ийн std ≥ 0.05 g бол хөдөлгөөнтэй
 static const uint16_t HIST_N        = 256;   // шинж чанар тооцох хэмжилтийн түүх (~5 сек)
-static const uint16_t FQ_N          = 64;    // илгээгээгүй цонхны дараалал (~1 мин, сүлжээ тасарвал)
-static const uint16_t MAX_WIN_PER_POST = 30;
+static const uint16_t FQ_N          = 128;   // илгээгээгүй цонхны дараалал (~2 мин, сүлжээ тасарвал)
+static const uint16_t MAX_WIN_PER_POST = 40;  // 30 сек тайван үеийн багц (30 цонх) + цохилтын цонхнууд
 static const uint8_t  OLED_ADDR     = 0x3C;
 
 static const int WS_MAX = 3;
@@ -603,7 +606,7 @@ static void drawScreen() {
     return;
   }
 
-  bool live = WiFi.status() == WL_CONNECTED && millis() - lastOkResponse < (featureMode ? 25000UL : 3000UL);
+  bool live = WiFi.status() == WL_CONNECTED && millis() - lastOkResponse < (featureMode ? SEND_STILL_MS * 5 / 2 : 3000UL);
   portENTER_CRITICAL(&labelMux);
   snprintf(line, sizeof(line), "%s %d%%", lastLabel, lastConfidence);
   portEXIT_CRITICAL(&labelMux);
@@ -916,7 +919,8 @@ static void featureSend() {
   if (WiFi.status() != WL_CONNECTED || eventPending) return;   // цохилтын цонх бэлэн болтол хүлээнэ (дараалал)
   const bool live = (int32_t)(liveUntil - now) > 0;
   uint32_t every = now - lastEventMs < 4000 ? SEND_EVENT_MS
-                 : (now - lastEventMs < 15000 || now - lastMovingMs < 4000 || lastAlert) ? SEND_MOVING_MS
+                 : (now - lastEventMs < 20000 || lastAlert) ? SEND_AFTER_EVENT_MS
+                 : now - lastMovingMs < 4000 ? SEND_MOVING_MS
                  : SEND_STILL_MS;
   if (live && every > SEND_LIVE_MS) every = SEND_LIVE_MS;
   if (!eventQueued && now - lastSend < every) return;
@@ -931,7 +935,9 @@ static void featureSend() {
 
   String body;
   body.reserve(160 + n * 300 + (live ? 80 + RAW_MAX * 16 : 0));
-  body += "{\"deviceId\":" "\"" DEVICE_ID "\",\"fv\":1,\"w\":";
+  body += "{\"deviceId\":" "\"" DEVICE_ID "\",\"fv\":1,\"iv\":";
+  body += String(SEND_STILL_MS / 1000);   // сервер: үүнээс 2.5 дахин удаан чимээгүй бол офлайн
+  body += ",\"w\":";
   body += String(FEAT_WINDOW);
   body += ",\"rssi\":";
   body += String((int)WiFi.RSSI());
@@ -1014,7 +1020,7 @@ static void netTask(void*) {
   if (featureMode) {
     fqMutex = xSemaphoreCreateMutex();
     xTaskCreate(featTask, "feat", 6144, nullptr, 3, nullptr);
-    Serial.println("[NET] интернэт горим: шинж чанар илгээнэ (тайван 10 с, хөдөлгөөнтэй 2 с, цохилтод шууд)");
+    Serial.println("[NET] интернэт горим: шинж чанар илгээнэ (тайван 30 с, хөдөлгөөнтэй 10 с, цохилтод шууд, самбар нээлттэй бол 2 с + дохио)");
     while (true) {
       featureSend();
       vTaskDelay(pdMS_TO_TICKS(20));

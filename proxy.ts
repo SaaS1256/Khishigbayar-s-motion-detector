@@ -7,7 +7,7 @@ import { SESSION_COOKIE, verifySessionToken } from "@/lib/server/session";
  * Мэдээллийн API бүр дотроо ч сессийг давхар шалгадаг (lib/server/guard.ts).
  */
 const PUBLIC_PAGES = ["/login", "/register"];
-const PUBLIC_API = ["/api/auth/login", "/api/auth/register", "/api/auth/logout", "/api/auth/status", "/api/ingest"];
+const PUBLIC_API = ["/api/auth/login", "/api/auth/register", "/api/auth/logout", "/api/auth/status", "/api/ingest", "/api/location"];
 
 export function proxy(req: NextRequest) {
   const { pathname, search } = req.nextUrl;

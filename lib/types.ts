@@ -18,6 +18,8 @@ export interface GpsFix {
   /** Нарийвчлал (метр) */
   accuracy?: number;
   t: number;
+  /** "phone" = hotspot цацаж буй утас (OwnTracks), "device" = бугуйвч */
+  source?: "phone" | "device";
 }
 
 export interface IngestPayload {
@@ -65,6 +67,8 @@ export interface FeatureIngestPayload {
   windows: FeatureWindow[];
   /** (Заавал биш) самбарт харуулах түүхий дохио — ангилалд ашиглахгүй */
   rs?: RawBlock;
+  /** Дараагийн илгээлт хүртэлх хамгийн урт хугацаа (сек) — онлайн/офлайн тооцоонд */
+  iv?: number;
   gps?: Omit<GpsFix, "t"> & { t?: number };
   battery?: number;
   rssi?: number;
@@ -109,6 +113,8 @@ export interface DeviceStatus {
   sampleRateHz: number;
   simulated: boolean;
   ip?: string;
+  /** Төхөөрөмжийн илгээх хамгийн урт интервал (ms) — үүнээс 2.5 дахин удаан чимээгүй бол офлайн */
+  interval?: number;
 }
 
 export interface Snapshot {

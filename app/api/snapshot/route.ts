@@ -24,7 +24,7 @@ export async function GET(req: Request) {
   if (cloudEnabled) {
     const dev = url.searchParams.get("device");
     if (url.searchParams.get("compact")) return NextResponse.json(await cloudLatest(dev));
-    return NextResponse.json((await cloudLive(dev, Infinity)).snap);
+    return NextResponse.json((await cloudLive(dev, Infinity, false)).snap);
   }
   ensureSimulator();
   const device = url.searchParams.get("device") ?? activeDeviceId();

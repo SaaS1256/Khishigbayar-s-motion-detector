@@ -1,6 +1,7 @@
 "use client";
 
-import { Brain, Chip, Pulse } from "@/components/Icons";
+import { Brain, Chip, Pin, Pulse } from "@/components/Icons";
+import { useEffect, useState } from "react";
 import { useLive } from "@/components/LiveProvider";
 import { DeviceCard } from "@/components/dashboard";
 import { Card, CardHeader, PageTitle } from "@/components/ui";
@@ -24,6 +25,8 @@ const RESPONSE = `{ "ok": true, "activity": "walking", "label": "Алхах", "c
 export default function DevicePage() {
   const { snap } = useLive();
   const p = snap?.current;
+  const [origin, setOrigin] = useState("https://<таны-сайт>.vercel.app");
+  useEffect(() => setOrigin(window.location.origin), []);
 
   return (
     <>
@@ -51,7 +54,32 @@ export default function DevicePage() {
             </div>
           </Card>
         </div>
- 
+
+        <Card className="lg:col-span-2">
+          <CardHeader icon={<Pin size={18} />} title="Утасны байршил (OwnTracks)" color="#141414" meta="үнэгүй · iOS / Android" />
+          <p className="text-[14px] text-muted">
+            Бугуйвчид GPS байхгүй тул hotspot цацаж буй утасны байршлыг ашиглана. Утас өөрөө байршлаа илгээдэг тул бугуйвчийн
+            батерей, мобайл дата зарцуулахгүй; уналтын анхааруулгад сүүлийн байршил хавсрагдана.
+          </p>
+          <ol className="mt-4 list-decimal space-y-2 pl-5 text-[14px]">
+            <li>
+              Hotspot цацдаг утсанд App Store / Google Play-ээс <b>OwnTracks</b> суулгаж, байршил ашиглах зөвшөөрлийг
+              <b> «Always / Үргэлж»</b> болгоно.
+            </li>
+            <li>
+              Тохиргоо (ⓘ) → <b>Mode: HTTP</b>, <b>URL</b>:{" "}
+              <code className="break-all rounded bg-fill px-1.5 py-0.5 text-[13px]">{origin}/api/location</code>
+            </li>
+            <li>
+              <b>Authentication</b>-ийг асааж, <b>UserID</b>: дурын нэр (жишээ нь <code>eej</code>), <b>Password</b>: серверийн{" "}
+              <code className="rounded bg-fill px-1.5 py-0.5 text-[13px]">DEVICE_API_KEY</code>-тэй ижил.
+            </li>
+            <li>
+              Горим: <b>Significant</b> (батерей хэмнэнэ, ~500 м хөдлөхөд илгээнэ) эсвэл <b>Move</b> (илүү нарийн, батерей их). Шалгахдаа
+              ↑ товчоор нэг удаа илгээхэд Хураангуй хуудсанд газрын зураг гарна.
+            </li>
+          </ol>
+        </Card>
       </div>
     </>
   );
