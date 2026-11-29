@@ -125,7 +125,7 @@ export function PushCard() {
         <div>
           <div className="flex gap-2">
             <button onClick={test} className={`${btn} bg-[#2a61fd] text-white hover:opacity-90`}>
-              Туршиж үзэх
+              Мэдэгдэл шалгах
             </button>
             <button onClick={disable} className={`${btn} bg-fill text-muted hover:text-ink`}>
               Унтраах
