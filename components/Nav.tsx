@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useEffect, useState } from "react";
 import { useLive } from "./LiveProvider";
 
 const TABS = [
@@ -14,6 +15,19 @@ export function Nav() {
   const path = usePathname();
   const { snap, conn } = useLive();
   const online = conn === "live" && snap?.device?.online;
+  const [user, setUser] = useState<{ name: string; role: string } | null>(null);
+
+  useEffect(() => {
+    fetch("/api/auth/me", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => setUser(j?.user ?? null))
+      .catch(() => {});
+  }, []);
+
+  async function logout() {
+    await fetch("/api/auth/logout", { method: "POST" }).catch(() => {});
+    window.location.replace("/login");
+  }
 
   return (
     <header className="sticky top-0 z-30 border-b border-sep bg-bg/80 backdrop-blur-xl">
@@ -47,6 +61,20 @@ export function Nav() {
             <span className="rounded-full bg-[#151515] px-2 py-0.5 text-[11px] font-semibold text-white">DEMO</span>
           )}
         </div>
+
+        {user && (
+          <div className="flex items-center gap-2 text-[13px] sm:ml-2">
+            <span className="hidden max-w-[140px] truncate font-medium md:inline" title={user.role === "owner" ? "Системийн эзэн" : "Гэр бүлийн гишүүн"}>
+              {user.name}
+            </span>
+            <button
+              onClick={logout}
+              className="rounded-[8px] bg-fill px-2.5 py-1.5 font-medium text-muted transition hover:text-ink"
+            >
+              Гарах
+            </button>
+          </div>
+        )}
       </div>
     </header>
   );

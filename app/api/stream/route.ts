@@ -1,4 +1,5 @@
 import { cloudEnabled } from "@/lib/server/cloud";
+import { requireSession } from "@/lib/server/guard";
 import { activeDeviceId, bus, buildSnapshot } from "@/lib/server/pipeline";
 import { getRepository } from "@/lib/server/store";
 import type { SensorSample } from "@/lib/types";
@@ -13,6 +14,9 @@ export const runtime = "nodejs";
  *   event "samples" — мэдрэгчийн түүхий утгууд, төхөөрөмжөөс ирэнгүүт шууд
  */
 export async function GET(req: Request) {
+  const denied = await requireSession();
+  if (denied) return denied;
+
   // Үүлэн (Vercel) горимд серверүүд санах ой хуваалцахгүй тул SSE биш, /api/live-аар асууна
   if (cloudEnabled) {
     return new Response("event: mode\ndata: poll\n\n", {

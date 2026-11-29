@@ -231,13 +231,17 @@ def main():
     X = np.vstack([Xtr, Xte]) if len(Xte) else Xtr
     y = np.concatenate([ytr, yte]) if len(Xte) else ytr
     final = mk().fit(X, y)
-
     final.n_jobs = 1
     final.window_ = a.window  # service.py үүгээр цонхны уртаа тааруулна
     out = HERE / "models" / "model.pkl"
     out.parent.mkdir(exist_ok=True)
     joblib.dump(final, out)
     print(f"\n✓ Бүх өгөгдлөөр ({len(y)} цонх: { {str(k): v for k, v in Counter(y).items()} }) сургаж хадгаллаа: {out}  (цонх {a.window} хэмжилт = {a.window / 50:g} сек)")
+
+    # Веб сервер (Vercel) Python ажиллуулдаггүй тул загварыг JSON болгоно → lib/server/rf-model.json
+    # Цонхны уртыг (--window) солисон бол firmware-ийн FEAT_WINDOW-г ч ижил болгоно.
+    from export_model import export
+    export(final, model_path=out)
 
 
 if __name__ == "__main__":

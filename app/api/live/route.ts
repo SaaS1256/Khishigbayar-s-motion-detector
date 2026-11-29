@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { requireSession } from "@/lib/server/guard";
 import { cloudEnabled, cloudLive } from "@/lib/server/cloud";
 import { activeDeviceId, buildSnapshot } from "@/lib/server/pipeline";
 import { ensureSimulator } from "@/lib/server/simulator";
@@ -12,6 +13,9 @@ export const dynamic = "force-dynamic";
  * Локал горимд ч ажилладаг (SSE-ийн нөөц хувилбар).
  */
 export async function GET(req: Request) {
+  const denied = await requireSession();
+  if (denied) return denied;
+
   const url = new URL(req.url);
   const device = url.searchParams.get("device");
   const since = Number(url.searchParams.get("since") ?? 0) || 0;

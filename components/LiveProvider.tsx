@@ -28,6 +28,12 @@ interface LiveCtx {
 }
 const Ctx = createContext<LiveCtx | null>(null);
 
+/** Сесс дууссан (эсвэл гарсан) бол нэвтрэх хуудас руу */
+function toLogin() {
+  const next = window.location.pathname + window.location.search;
+  window.location.replace(next === "/" ? "/login" : `/login?next=${encodeURIComponent(next)}`);
+}
+
 function pushSamples(st: SampleStream, id: string, source: "ws" | "sse", samples: SensorSample[]) {
   if (!samples.length) return;
   if (st.deviceId !== id) {
@@ -69,6 +75,7 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
       poll.current = setInterval(async () => {
         try {
           const r = await fetch("/api/snapshot", { cache: "no-store" });
+          if (r.status === 401) return toLogin();
           if (r.ok) setSnap(await r.json());
         } catch {}
       }, 2000);
@@ -96,6 +103,7 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
         const q = new URLSearchParams({ since: String(since) });
         if (cloudDevice) q.set("device", cloudDevice);
         const r = await fetch(`/api/live?${q}`, { cache: "no-store" });
+        if (r.status === 401) return toLogin();
         if (r.ok) {
           const j = (await r.json()) as { deviceId: string | null; snap: Snapshot; samples: SensorSample[] };
           cloudDevice = j.deviceId;

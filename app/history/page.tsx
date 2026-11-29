@@ -47,7 +47,17 @@ export default function HistoryPage() {
   const [filter, setFilter] = useState<Activity | "all">("all");
 
   useEffect(() => {
-    const load = () => fetch("/api/history", { cache: "no-store" }).then((r) => r.json()).then(setData).catch(() => {});
+    const load = () =>
+      fetch("/api/history", { cache: "no-store" })
+        .then((r) => {
+          if (r.status === 401) {
+            window.location.replace("/login?next=/history");
+            throw new Error("unauthorized");
+          }
+          return r.json();
+        })
+        .then(setData)
+        .catch(() => {});
     load();
     const id = setInterval(load, 10_000);
     return () => clearInterval(id);

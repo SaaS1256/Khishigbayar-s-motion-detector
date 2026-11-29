@@ -29,6 +29,34 @@ export interface IngestPayload {
   ip?: string;
 }
 
+/**
+ * ESP32 дээр тооцоолсон нэг цонхны (1.2 сек) шинж чанар — интернэт (утасны hotspot) горимд
+ * түүхий хэмжилтийн оронд илгээнэ: мобайл дата ~15 дахин бага, сервер мөн л Random Forest-оор ангилна.
+ */
+export interface FeatureWindow {
+  /** Цонхны сүүлийн хэмжилтийн хугацаа (төхөөрөмжийн millis → сервер өөрийн цагт шилжүүлнэ) */
+  t: number;
+  /** Цонхны төгсгөл хүртэлх сүүлийн 75 хэмжилтийн (1.5 сек) |a|-ийн дээд утга, g — уналтын баталгаажуулалтад */
+  pk: number;
+  /** 45 шинж чанар: float32 little-endian → base64 (180 байт → 240 тэмдэгт) */
+  f: string;
+  /** 1 = цохилтын (≥2 g) эргэн тойронд нэмж тооцсон цонх */
+  ev?: number;
+}
+
+export interface FeatureIngestPayload {
+  deviceId: string;
+  /** Шинж чанарын хувилбар (lib/server/features.ts ↔ firmware features.h) */
+  fv: 1;
+  /** Цонхны урт (хэмжилт) — загварын цонхтой таарах ёстой */
+  w: number;
+  windows: FeatureWindow[];
+  gps?: Omit<GpsFix, "t"> & { t?: number };
+  battery?: number;
+  rssi?: number;
+  ip?: string;
+}
+
 export interface Prediction {
   deviceId: string;
   t: number;

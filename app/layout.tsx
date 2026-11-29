@@ -1,7 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import "./globals.css";
-import { Nav } from "@/components/Nav";
-import { LiveProvider } from "@/components/LiveProvider";
+import { AppShell } from "@/components/AppShell";
 
 export const metadata: Metadata = {
   title: "Хөдөлгөөн таних систем",
@@ -19,10 +18,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html lang="mn">
       <body className="min-h-dvh font-sans">
-        <LiveProvider>
-          <Nav />
-          <main className="mx-auto w-full max-w-6xl px-4 pb-16 sm:px-6">{children}</main>
-        </LiveProvider>
+        <AppShell>{children}</AppShell>
       </body>
     </html>
   );

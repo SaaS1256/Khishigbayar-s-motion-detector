@@ -1,4 +1,6 @@
 import type { Activity, Prediction, SensorSample } from "../types";
+import { extractFeatures } from "./features";
+import { FOREST, forestPredict } from "./forest";
 
 export interface Classifier {
   readonly name: string;
@@ -22,7 +24,7 @@ function softmax(raw: Record<Activity, number>): Record<Activity, number> {
 /**
  * Baseline: шинж чанарт (feature) суурилсан энгийн ангилагч.
  * Мэдрэгчийг бүсэлхийд зүүсэн, Y тэнхлэг босоо чиглэлтэй гэж үзнэ.
- * Сургасан ML загвар бэлэн болохоор RemoteClassifier-ээр солигдоно.
+ * Одоо ашиглагдахгүй (ForestClassifier анхдагч) — зөвхөн харьцуулалт, туршилтад үлдээв.
  */
 export class HeuristicClassifier implements Classifier {
   readonly name = "baseline-heuristic-v1";
@@ -96,8 +98,44 @@ export class RemoteClassifier implements Classifier {
   }
 }
 
+/**
+ * Сургасан Random Forest (ml/models/model.pkl → rf-model.json) — Python-гүйгээр, сервер дотроо.
+ * ml/service.py-тэй ижил үр дүн өгнө (шалгалт: ml/check_parity.py + scripts/check-parity.ts).
+ */
+export class ForestClassifier implements Classifier {
+  readonly name = FOREST.name;
+
+  async predict(deviceId: string, w: SensorSample[]): Promise<Prediction | null> {
+    // service.py-тэй адил: сүүлийн `window` хэмжилтийг авна, хагасаас цөөн бол ангилахгүй
+    const win = w.slice(-FOREST.window);
+    if (win.length < Math.floor(FOREST.window / 2)) return null;
+    return this.predictFeatures(deviceId, win[win.length - 1].t, extractFeatures(win));
+  }
+
+  /** Төхөөрөмж дээр тооцоолсон 45 шинж чанараар шууд ангилна (firmware-ийн feature горим) */
+  predictFeatures(deviceId: string, t: number, features: Float32Array): Prediction {
+    const started = performance.now();
+    const r = forestPredict(features);
+    return {
+      deviceId,
+      t,
+      activity: r.activity,
+      confidence: r.scores[r.activity],
+      scores: r.scores,
+      model: this.name,
+      latencyMs: performance.now() - started,
+      transition: r.transition,
+    };
+  }
+}
+
+/**
+ * Анхдагч: сервер доторх Random Forest (Python, uvicorn хэрэггүй — Vercel дээр ч ажиллана).
+ * Python үйлчилгээг (ml/service.py) ашиглах бол .env.local-д ML_MODE=python ба ML_SERVICE_URL-г тохируулна;
+ * тэр унтарсан үед сервер доторх Random Forest руу шилжинэ.
+ */
 export function createClassifier(): Classifier {
-  const base = new HeuristicClassifier();
+  const forest = new ForestClassifier();
   const url = process.env.ML_SERVICE_URL;
-  return url ? new RemoteClassifier(url, base) : base;
+  return url && process.env.ML_MODE === "python" ? new RemoteClassifier(url, forest) : forest;
 }

@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { requireSession } from "@/lib/server/guard";
 import { bus } from "@/lib/server/pipeline";
 import { getRepository } from "@/lib/server/store";
 
@@ -9,6 +10,9 @@ export const dynamic = "force-dynamic";
  * Асран хамгаалагч анхааруулгатай танилцсаныг тэмдэглэнэ. Веб самбар SSE-ээр шууд шинэчлэгдэнэ.
  */
 export async function POST(req: Request) {
+  const denied = await requireSession();
+  if (denied) return denied;
+
   let body: { deviceId?: string; id?: string };
   try {
     body = (await req.json()) as { deviceId?: string; id?: string };

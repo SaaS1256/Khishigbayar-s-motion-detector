@@ -1,13 +1,15 @@
 import { EventEmitter } from "node:events";
 import { ACTIVITIES } from "../activities";
-import type { Activity, DeviceResponse, IngestPayload, Prediction, Snapshot } from "../types";
-import { createClassifier, type Classifier } from "./classifier";
+import type { Activity, DeviceResponse, FeatureIngestPayload, IngestPayload, Prediction, Snapshot } from "../types";
+import { createClassifier, ForestClassifier, type Classifier } from "./classifier";
+import { decodeFeatures } from "./features";
 import { getRepository, type MemoryRepository } from "./store";
 
 // ML үйлчилгээ рүү сүүлийн 3 сек-ийг илгээнэ. service.py загварын сурсан уртаар (train2.py --window → model.window_)
 // өөрөө тайрдаг тул цонхны уртыг зөвхөн train2.py-д солиход хангалттай: сургалт, inference хэзээ ч зөрөхгүй.
 const WINDOW_MS = 3000;
-const OFFLINE_MS = 10_000;
+// Интернэт (feature) горимд төхөөрөмж тайван үед 10 сек тутам илгээдэг тул 30 сек чимээгүй бол л "offline"
+const OFFLINE_MS = 30_000;
 
 /**
  * Тогтворжуулалт: шинэ ангилал доорх хугацаанд тасралтгүй гарсны дараа л дэлгэц, OLED-д солигдоно.
@@ -26,7 +28,7 @@ const FALL_MIN_G = 2.0;
 const FALL_CONFIRM_MS = 1500;
 const UPRIGHT: Activity[] = ["walking", "running", "standing"];
 
-interface Stab {
+export interface Stab {
   stable: Activity | null;
   cand: Activity | null;
   since: number;
@@ -39,11 +41,22 @@ const g = globalThis as unknown as {
   __clf?: Classifier;
   __lastFall?: Map<string, number>;
   __stab2?: Map<string, Stab>;
+  __forest?: ForestClassifier;
 };
 export const bus = (g.__bus ??= new EventEmitter().setMaxListeners(100));
 const classifier = (g.__clf ??= createClassifier());
 export const lastFall = (g.__lastFall ??= new Map<string, number>());
 const stabState = (g.__stab2 ??= new Map<string, Stab>());
+const forest = (g.__forest ??= new ForestClassifier());
+
+/** Үүлэн горим: Vercel-ийн instance бүр санах ой хуваалцахгүй тул тогтворжуулалтын төлөвийг Redis-д хадгална */
+export function getStab(deviceId: string): Stab | undefined {
+  return stabState.get(deviceId);
+}
+export function setStab(deviceId: string, st: Stab | undefined) {
+  if (st) stabState.set(deviceId, { ...st });
+  else stabState.delete(deviceId);
+}
 
 function stabilize(p: Prediction, peakG: number): { pred: Prediction; fallConfirmed: boolean } {
   const st: Stab = stabState.get(p.deviceId) ?? { stable: null, cand: null, since: 0, fallAt: null, fallConf: 0 };
@@ -110,21 +123,63 @@ export async function ingest(
   if (!raw) return null;
   // Уналтын цохилтыг ML-ийн харсан хэсэгт (сүүлийн ~1.5 сек) хайна
   const peakG = win.slice(-75).reduce((m, s) => Math.max(m, Math.hypot(s.ax, s.ay, s.az)), 0);
+  const pred = applyPrediction(raw, peakG, repo, now);
+  bus.emit("update", p.deviceId);
+  return pred;
+}
+
+/** Ангиллын дараах нийтлэг алхам: тогтворжуулах → хадгалах → уналтын анхааруулга */
+function applyPrediction(raw: Prediction, peakG: number, repo: MemoryRepository, now: number): Prediction {
   const { pred, fallConfirmed } = stabilize(raw, peakG);
   repo.addPrediction(pred);
 
-  if (fallConfirmed && now - (lastFall.get(p.deviceId) ?? 0) > 30_000) {
-    lastFall.set(p.deviceId, now);
+  if (fallConfirmed && now - (lastFall.get(raw.deviceId) ?? 0) > 30_000) {
+    lastFall.set(raw.deviceId, now);
     repo.addAlert({
-      deviceId: p.deviceId,
+      deviceId: raw.deviceId,
       t: now,
       kind: "fall",
       message: "Уналт илэрлээ",
-      gps: repo.getGps(p.deviceId) ?? undefined,
+      gps: repo.getGps(raw.deviceId) ?? undefined,
     });
   }
-  bus.emit("update", p.deviceId);
   return pred;
+}
+
+/**
+ * Интернэт (утасны hotspot) горим: ESP32 1.2 сек цонх бүрийн 45 шинж чанарыг өөрөө тооцоолж,
+ * хөдөлгөөнтэй үед 2 сек, тайван үед 10 сек тутам, цохилт мэдэрмэгц шууд багцалж илгээнэ.
+ * Ангилал, тогтворжуулалт, уналтын баталгаажуулалт нь түүхий хэмжилтийн горимтой ижил.
+ */
+export async function ingestFeatures(
+  p: FeatureIngestPayload,
+  repo: MemoryRepository = getRepository(),
+): Promise<Prediction | null> {
+  const now = Date.now();
+  repo.upsertDevice({
+    deviceId: p.deviceId,
+    online: true,
+    lastSeen: now,
+    battery: p.battery,
+    rssi: p.rssi,
+    ip: p.ip,
+    simulated: false,
+    name: p.deviceId,
+  });
+  if (p.gps) repo.setGps(p.deviceId, { ...p.gps, t: p.gps.t ?? now });
+
+  let last: Prediction | null = null;
+  let lastT = repo.latestPrediction(p.deviceId)?.t ?? -Infinity;
+  for (const w of [...p.windows].sort((a, b) => a.t - b.t)) {
+    const feats = decodeFeatures(w.f);
+    if (!feats) continue;
+    // Хугацаа ухрахгүй (сегментийн тооцоо эвдрэхгүй)
+    const t = Math.max(w.t, lastT);
+    lastT = t;
+    last = applyPrediction(forest.predictFeatures(p.deviceId, t, feats), Number(w.pk) || 0, repo, now);
+  }
+  bus.emit("update", p.deviceId);
+  return last;
 }
 
 export function toDeviceResponse(pred: Prediction | null): DeviceResponse {

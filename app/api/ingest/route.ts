@@ -1,15 +1,22 @@
 import { NextResponse } from "next/server";
-import { ingest, toDeviceResponse } from "@/lib/server/pipeline";
-import type { IngestPayload } from "@/lib/types";
+import { ingest, ingestFeatures, toDeviceResponse } from "@/lib/server/pipeline";
+import type { FeatureIngestPayload, IngestPayload } from "@/lib/types";
 import { alignClock, type DeviceClock } from "@/lib/server/clock";
 import { cloudEnabled, cloudIngest } from "@/lib/server/cloud";
+import { FOREST } from "@/lib/server/forest";
 
 export const dynamic = "force-dynamic";
 
+const MAX_WINDOWS = 120; // ~2 минутын нөөц (сүлжээ тасарсны дараа)
+
 /**
- * ESP32-S3 → сервер.
- * Толгой: x-device-key: <DEVICE_API_KEY>
- * Бие:   { deviceId, samples: [{t,ax,ay,az,gx,gy,gz}], gps?: {lat,lng,accuracy}, battery?, rssi? }
+ * ESP32 → сервер. Толгой: x-device-key: <DEVICE_API_KEY>
+ *
+ * 1) Түүхий хэмжилт (локал Wi-Fi):
+ *    { deviceId, samples: [{t,ax,ay,az,gx,gy,gz}], gps?, battery?, rssi? }
+ * 2) Шинж чанар (интернэт / утасны hotspot, firmware тооцоолно):
+ *    { deviceId, fv: 1, w: 60, windows: [{ t, pk, f: "<base64 45×float32>", ev? }], gps?, battery?, rssi? }
+ *
  * Хариу: { ok, activity, label, confidence, alert }  ← төхөөрөмж OLED / buzzer-т ашиглана
  */
 export async function POST(req: Request) {
@@ -18,26 +25,53 @@ export async function POST(req: Request) {
     return NextResponse.json({ ok: false, error: "unauthorized" }, { status: 401 });
   }
 
-  let body: IngestPayload;
+  let body: IngestPayload | FeatureIngestPayload;
   try {
-    body = (await req.json()) as IngestPayload;
+    body = (await req.json()) as IngestPayload | FeatureIngestPayload;
   } catch {
     return NextResponse.json({ ok: false, error: "invalid json" }, { status: 400 });
   }
-  if (!body?.deviceId || !Array.isArray(body.samples) || body.samples.length === 0) {
-    return NextResponse.json({ ok: false, error: "deviceId, samples[] шаардлагатай" }, { status: 400 });
+  if (!body?.deviceId) {
+    return NextResponse.json({ ok: false, error: "deviceId шаардлагатай" }, { status: 400 });
   }
-  if (body.samples.length > 500) {
-    return NextResponse.json({ ok: false, error: "нэг удаад 500-аас ихгүй хэмжилт" }, { status: 413 });
-  }
-
-  if (cloudEnabled) return NextResponse.json(await cloudIngest(body));
 
   const g = globalThis as unknown as { __clock?: Map<string, DeviceClock> };
   const clocks = (g.__clock ??= new Map());
-  const { samples, clock } = alignClock(body.samples, clocks.get(body.deviceId));
-  clocks.set(body.deviceId, clock);
 
-  const pred = await ingest({ ...body, samples });
+  if ("windows" in body && Array.isArray(body.windows)) {
+    if (body.fv !== 1 || body.w !== FOREST.window) {
+      // Загвараа өөр цонхоор дахин сургасан бол firmware-ийн цонхны уртыг ч солих ёстой
+      return NextResponse.json(
+        { ok: false, error: `шинж чанарын хувилбар таарахгүй: төхөөрөмж fv=${body.fv}, w=${body.w}; сервер fv=1, w=${FOREST.window}` },
+        { status: 409 },
+      );
+    }
+    const windows = body.windows.filter((w) => typeof w?.f === "string" && Number.isFinite(w?.t));
+    if (windows.length === 0) return NextResponse.json({ ok: false, error: "windows[] хоосон" }, { status: 400 });
+    if (windows.length > MAX_WINDOWS) {
+      return NextResponse.json({ ok: false, error: `нэг удаад ${MAX_WINDOWS}-аас ихгүй цонх` }, { status: 413 });
+    }
+    const payload: FeatureIngestPayload = { ...body, windows };
+    if (cloudEnabled) return NextResponse.json(await cloudIngest(payload));
+    const aligned = alignClock(windows, clocks.get(body.deviceId));
+    clocks.set(body.deviceId, aligned.clock);
+    const pred = await ingestFeatures({ ...payload, windows: aligned.samples });
+    return NextResponse.json(toDeviceResponse(pred));
+  }
+
+  const raw = body as IngestPayload;
+  if (!Array.isArray(raw.samples) || raw.samples.length === 0) {
+    return NextResponse.json({ ok: false, error: "samples[] эсвэл windows[] шаардлагатай" }, { status: 400 });
+  }
+  if (raw.samples.length > 500) {
+    return NextResponse.json({ ok: false, error: "нэг удаад 500-аас ихгүй хэмжилт" }, { status: 413 });
+  }
+
+  if (cloudEnabled) return NextResponse.json(await cloudIngest(raw));
+
+  const { samples, clock } = alignClock(raw.samples, clocks.get(raw.deviceId));
+  clocks.set(raw.deviceId, clock);
+
+  const pred = await ingest({ ...raw, samples });
   return NextResponse.json(toDeviceResponse(pred));
 }

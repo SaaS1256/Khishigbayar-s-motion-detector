@@ -26,6 +26,14 @@
 #ifndef WIFI_PASSWORD
 #define WIFI_PASSWORD  "YOUR_WIFI_PASSWORD"   // Wi-Fi нууц үг
 #endif
+// Хоёр дахь Wi-Fi (жишээ нь гэрийн Wi-Fi + ахмад настны утасны hotspot). Хоосон бол ашиглахгүй.
+// Ээлжлэн оролдож, аль нь байна түүнд холбогдоно.
+#ifndef WIFI_SSID2
+#define WIFI_SSID2     ""
+#endif
+#ifndef WIFI_PASSWORD2
+#define WIFI_PASSWORD2 ""
+#endif
 // Сервер ажиллуулах компьютерүүд: нэр + ".local" (IP солигдсон ч олно). IP бичиж ч болно: "10.37.229.53"
 // Windows-ийн нэрийг cmd дээр `hostname` гэж бичиж олно.
 // Deploy хийсэн (интернэт) сервер: "https://<таны-app>.vercel.app" гэж бүтэн хаягаар нэмнэ.
@@ -33,8 +41,19 @@
 #define SERVER_HOSTS   "Gankhulugs-MacBook-Air.local", "WINDOWS-NAME.local", "https://YOUR-APP.vercel.app"
 #endif
 #define SERVER_PORT    3000                   // Next.js порт
-#define DEVICE_KEY     "dev-secret-key"       // .env.local доторх DEVICE_API_KEY
+#ifndef DEVICE_KEY
+#define DEVICE_KEY     "dev-secret-key"       // сервер дээрх DEVICE_API_KEY (.env.local / Vercel)
+#endif
+#ifndef DEVICE_ID
 #define DEVICE_ID      "esp32c3-01"
+#endif
+// Интернэт горим: ESP32 1.2 сек цонх бүрийн 45 шинж чанарыг өөрөө тооцоолж илгээнэ (түүхий хэмжилтийн оронд).
+// Мобайл дата ~15 дахин бага, сервер мөн л Random Forest-оор ангилна (үр дүн ижил — mc_features.h).
+//   -1 = автомат: SERVER_HOSTS-д https:// сервер (Vercel) байвал асна
+//    1 = үргэлж,  0 = хэзээ ч (100 мс тутам түүхий хэмжилт — локал Wi-Fi)
+#ifndef FEATURE_MODE
+#define FEATURE_MODE   -1
+#endif
 #define OLED_ROTATE_180  1                    // 1 = PCB дээр OLED доошоо харсан (180°), 0 = энгийн
 // =====================================================================
 
@@ -44,6 +63,7 @@
 #include <HTTPClient.h>
 #include <WiFiClientSecure.h>
 #include <ESPmDNS.h>
+#include "mc_features.h"
 #define MDNS_NAME "motioncare"   // ESP32 өөрөө motioncare.local нэрээр зарлагдана
 
 static const int      PIN_SDA       = 6;
@@ -55,6 +75,18 @@ static const uint16_t WS_PORT       = 81;    // веб шууд холбогдо
 static const uint16_t MAX_PER_POST  = 50;    // нэг илгээлтэд хамгийн их хэмжилт
 static const uint16_t RING_SIZE     = 256;   // сүлжээ тасарсан үеийн буфер (~5 сек)
 static const uint8_t  MPU_ADDR      = 0x68;
+// ---- Интернэт (feature) горим ----
+static const uint16_t FEAT_WINDOW   = 60;    // = загварын цонх (lib/server/rf-model.json "window"), 1.2 сек
+static const uint16_t FEAT_STEP     = 50;    // 1 сек тутам нэг цонх (цонхнууд давхцаж, завсаргүй)
+static const float    EVENT_G       = 2.0f;  // цохилт (уналтын сэжиг) — сервер дээрх FALL_MIN_G-тэй ижил
+static const uint8_t  EVENT_OFFSETS[] = {20, 30, 40};  // цохилтыг цонхны 1/3, 1/2, 2/3 орчимд байрлуулсан нэмэлт цонхнууд
+static const uint32_t SEND_STILL_MS  = 10000; // тайван үед (суух, хэвтэх …) 10 сек тутам
+static const uint32_t SEND_MOVING_MS = 2000;  // хөдөлгөөнтэй үед 2 сек тутам
+static const uint32_t SEND_EVENT_MS  = 1000;  // цохилтын дараах 4 сек: 1 сек тутам (уналтыг хурдан баталгаажуулна)
+static const float    MOVING_STD_G   = 0.05f; // |a|-ийн std ≥ 0.05 g бол хөдөлгөөнтэй
+static const uint16_t HIST_N        = 256;   // шинж чанар тооцох хэмжилтийн түүх (~5 сек)
+static const uint16_t FQ_N          = 64;    // илгээгээгүй цонхны дараалал (~1 мин, сүлжээ тасарвал)
+static const uint16_t MAX_WIN_PER_POST = 30;
 static const uint8_t  OLED_ADDR     = 0x3C;
 
 static const int WS_MAX = 3;
@@ -66,6 +98,7 @@ struct Sample {
   float ax, ay, az;    // g
   float gx, gy, gz;    // °/s
 };
+struct FWin { uint32_t seq; uint32_t t; float pk; uint8_t ev; float f[mcf::N_FEATURES]; };
 
 // Функцийн урьдчилсан зарлалт (Arduino IDE-ийн автомат prototype-оос хамааралгүй болгоно)
 static bool i2cWrite(uint8_t addr, uint8_t reg, uint8_t val);
@@ -312,6 +345,9 @@ static bool mpuRead(Sample& s) {
 
 static Sample ring[RING_SIZE];
 static volatile uint16_t ringHead = 0, ringCount = 0;
+static Sample hist[HIST_N];                  // шинж чанарт: сүүлийн HIST_N хэмжилт
+static volatile uint32_t histTotal = 0;      // нийт хэмжилтийн тоо (hist[n % HIST_N])
+static bool featureMode = false;
 static volatile uint32_t droppedSamples = 0;
 static portMUX_TYPE ringMux = portMUX_INITIALIZER_UNLOCKED;
 static bool mpuOk = false, oledOk = false;
@@ -341,6 +377,8 @@ static void sensorTask(void*) {
     wsRing[wsHead] = s;
     wsHead = (wsHead + 1) % WS_RING;
     if (wsCount < WS_RING) wsCount++;
+    hist[histTotal % HIST_N] = s;
+    histTotal++;
     ring[ringHead] = s;
     ringHead = (ringHead + 1) % RING_SIZE;
     if (ringCount < RING_SIZE) ringCount++;
@@ -405,7 +443,7 @@ static void drawScreen() {
     return;
   }
 
-  bool live = WiFi.status() == WL_CONNECTED && millis() - lastOkResponse < 3000;
+  bool live = WiFi.status() == WL_CONNECTED && millis() - lastOkResponse < (featureMode ? 25000UL : 3000UL);
   portENTER_CRITICAL(&labelMux);
   snprintf(line, sizeof(line), "%s %d%%", lastLabel, lastConfidence);
   portEXIT_CRITICAL(&labelMux);
@@ -449,14 +487,20 @@ static void parseResponse(const String& r) {
   portEXIT_CRITICAL(&labelMux);
 }
 
+static const char* const WIFI_SSIDS[] = { WIFI_SSID, WIFI_SSID2 };
+static const char* const WIFI_PASSES[] = { WIFI_PASSWORD, WIFI_PASSWORD2 };
+static const int WIFI_N = WIFI_SSID2[0] ? 2 : 1;
+
 static void ensureWifi() {
   static uint32_t lastTry = 0;
+  static int idx = 0;
   if (WiFi.status() == WL_CONNECTED) return;
-  if (millis() - lastTry < 5000) return;
+  if (millis() - lastTry < (WIFI_N > 1 ? 8000UL : 5000UL)) return;
   lastTry = millis();
-  Serial.println("[WiFi] холбогдож байна...");
+  if (WIFI_N > 1) idx = (idx + 1) % WIFI_N;   // нэг нь олдохгүй бол нөгөөг оролдоно
+  Serial.printf("[WiFi] \"%s\" руу холбогдож байна...\n", WIFI_SSIDS[idx]);
   WiFi.disconnect();
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  WiFi.begin(WIFI_SSIDS[idx], WIFI_PASSES[idx]);
 }
 
 // ---------------------------------------------------------------- серверүүд (Mac, Windows …)
@@ -564,6 +608,16 @@ static bool postTo(int k, const String& body) {
   return ok;
 }
 
+// Нэг компьютерийг IP ба ".local" нэрээр хоёуланг нь бичсэн бол ижил багцыг давхар илгээхгүй
+// (давхар хэмжилт ангиллын цонхыг гажуудуулна). Өмнөх эрүүл сервер ижил IP-тэй бол алгасна.
+static bool dupOfEarlier(int k) {
+  if (isHttps(k) || !servers[k].ip[0]) return false;
+  for (int j = 0; j < k; j++)
+    if (!isHttps(j) && servers[j].ip[0] && !servers[j].fails && !servers[j].nextTry && strcmp(servers[j].ip, servers[k].ip) == 0)
+      return true;
+  return false;
+}
+
 static Sample batch[MAX_PER_POST];
 
 static void sendBatch() {
@@ -589,7 +643,7 @@ static void sendBatch() {
   body += "]}";
 
   bool any = false;
-  for (int k = 0; k < SERVER_N; k++) any |= postTo(k, body);
+  for (int k = 0; k < SERVER_N; k++) if (!dupOfEarlier(k)) any |= postTo(k, body);
   if (any) {
     lastOkResponse = millis();
     postFailures = 0;
@@ -599,11 +653,171 @@ static void sendBatch() {
   }
 }
 
+// =========================================================== интернэт (feature) горим
+// featTask: 1 сек тутам сүүлийн 1.2 сек-ийн 45 шинж чанарыг тооцоолж дараалалд хийнэ; ≥2 g цохилт мэдэрвэл
+//           цохилтыг төвд нь байрлуулсан нэмэлт цонхнууд. Сүлжээ (TLS) блоклосон ч энэ task саатахгүй.
+// netTask:  дарааллыг багцалж илгээнэ — тайван 10 сек, хөдөлгөөнтэй 2 сек, цохилтын дараа 1 сек тутам.
+static FWin fq[FQ_N];
+static uint16_t fqHead = 0, fqCount = 0;
+static uint32_t fqSeq = 0, fwDropped = 0;
+static SemaphoreHandle_t fqMutex;
+static volatile uint32_t lastMovingMs = 0, lastEventMs = 0;
+static volatile bool eventQueued = false, eventPending = false;
+
+static void fqPush(FWin& w) {
+  xSemaphoreTake(fqMutex, portMAX_DELAY);
+  w.seq = ++fqSeq;
+  if (fqCount == FQ_N) { fqHead = (fqHead + 1) % FQ_N; fqCount--; fwDropped++; }   // хамгийн хуучныг хаяна
+  fq[(fqHead + fqCount) % FQ_N] = w;
+  fqCount++;
+  xSemaphoreGive(fqMutex);
+}
+
+static inline mcf::Axes roundAxes(const Sample& s) {
+  return { mcf::round3(s.ax), mcf::round3(s.ay), mcf::round3(s.az), mcf::round2(s.gx), mcf::round2(s.gy), mcf::round2(s.gz) };
+}
+static inline float magOf(const mcf::Axes& a) { return (float)sqrt((double)a.ax * a.ax + (double)a.ay * a.ay + (double)a.az * a.az); }
+
+// end хүртэлх FEAT_WINDOW хэмжилтийн цонх. pk = төгсгөл хүртэлх 75 хэмжилтийн |a| дээд утга (серверийн peakG-тэй ижил)
+static bool makeWindow(uint32_t end, uint8_t ev, FWin& w) {
+  static Sample buf[75];
+  static mcf::Axes win[FEAT_WINDOW];
+  if (end + 1 < FEAT_WINDOW) return false;
+  uint32_t lo = end >= 74 ? end - 74 : 0;
+  portENTER_CRITICAL(&ringMux);
+  uint32_t total = histTotal;
+  bool ok = end < total && total - lo <= HIST_N;
+  if (ok) for (uint32_t i = lo; i <= end; i++) buf[i - lo] = hist[i % HIST_N];
+  portEXIT_CRITICAL(&ringMux);
+  if (!ok) return false;
+  uint16_t cnt = end - lo + 1;
+  float pk = 0;
+  for (uint16_t i = 0; i < cnt; i++) {
+    mcf::Axes a = roundAxes(buf[i]);
+    float m = magOf(a);
+    if (m > pk) pk = m;
+    if (i >= cnt - FEAT_WINDOW) win[i - (cnt - FEAT_WINDOW)] = a;
+  }
+  mcf::extract(win, FEAT_WINDOW, w.f);
+  w.t = buf[cnt - 1].t;
+  w.pk = pk;
+  w.ev = ev;
+  return true;
+}
+
+static void featTask(void*) {
+  uint32_t next = 0;           // дараагийн шалгах хэмжилт
+  int64_t cand = -1;           // цохилтын хамгийн өндөр цэг
+  float candMag = 0;
+  uint32_t cooldown = 0;
+  while (true) {
+    portENTER_CRITICAL(&ringMux);
+    uint32_t total = histTotal;
+    ringCount = 0;             // түүхий хэмжилтийн буфер энэ горимд хэрэггүй
+    portEXIT_CRITICAL(&ringMux);
+    if (total - next > HIST_N - 100) { next = total - 1; cand = -1; }   // хэт хоцорвол (бараг болохгүй) алгасна
+    for (; next < total; next++) {
+      const uint32_t n = next;
+      Sample s;
+      portENTER_CRITICAL(&ringMux);
+      s = hist[n % HIST_N];
+      portEXIT_CRITICAL(&ringMux);
+      float a = magOf(roundAxes(s));
+      if (cand < 0) {
+        if (a >= EVENT_G && n >= cooldown) { cand = n; candMag = a; eventPending = true; }
+      } else if (n <= cand + 30 && a > candMag) {
+        cand = n; candMag = a;
+      }
+      if (cand >= 0 && (int64_t)n == cand + 45) {
+        for (uint8_t off : EVENT_OFFSETS) {
+          FWin w;
+          if (cand >= off && makeWindow(cand - off + FEAT_WINDOW - 1, 1, w)) fqPush(w);
+        }
+        Serial.printf("[EVENT] цохилт %.2f g\n", candMag);
+        cooldown = cand + 60;
+        cand = -1;
+        lastEventMs = millis();
+        eventQueued = true;
+        eventPending = false;
+      }
+      if (n + 1 >= FEAT_WINDOW && (n + 1 - FEAT_WINDOW) % FEAT_STEP == 0) {
+        FWin w;
+        if (makeWindow(n, 0, w)) {
+          if (w.f[mcf::MAG_STD_INDEX] >= MOVING_STD_G) lastMovingMs = millis();
+          fqPush(w);
+        }
+      }
+    }
+    vTaskDelay(pdMS_TO_TICKS(20));
+  }
+}
+
+static void featureSend() {
+  static FWin out[MAX_WIN_PER_POST];
+  static uint32_t lastSend = 0;
+  const uint32_t now = millis();
+  if (WiFi.status() != WL_CONNECTED || eventPending) return;   // цохилтын цонх бэлэн болтол хүлээнэ (дараалал)
+  uint32_t every = now - lastEventMs < 4000 ? SEND_EVENT_MS
+                 : (now - lastEventMs < 15000 || now - lastMovingMs < 4000 || lastAlert) ? SEND_MOVING_MS
+                 : SEND_STILL_MS;
+  if (!eventQueued && now - lastSend < every) return;
+
+  xSemaphoreTake(fqMutex, portMAX_DELAY);
+  uint16_t n = fqCount < MAX_WIN_PER_POST ? fqCount : MAX_WIN_PER_POST;
+  for (uint16_t i = 0; i < n; i++) out[i] = fq[(fqHead + i) % FQ_N];
+  xSemaphoreGive(fqMutex);
+  if (n == 0) return;
+  eventQueued = false;
+  lastSend = now;
+
+  String body;
+  body.reserve(160 + n * 300);
+  body += "{\"deviceId\":" "\"" DEVICE_ID "\",\"fv\":1,\"w\":";
+  body += String(FEAT_WINDOW);
+  body += ",\"rssi\":";
+  body += String((int)WiFi.RSSI());
+  body += ",\"ip\":" "\"";
+  body += WiFi.localIP().toString();
+  body += "\",\"windows\":[";
+  char head[64];
+  for (uint16_t i = 0; i < n; i++) {
+    snprintf(head, sizeof(head), "%s{\"t\":%lu,\"pk\":%.3f,%s\"f\":\"", i ? "," : "",
+             (unsigned long)out[i].t, out[i].pk, out[i].ev ? "\"ev\":1," : "");
+    body += head;
+    body += b64enc((const uint8_t*)out[i].f, sizeof(out[i].f));   // 45 × float32 little-endian
+    body += "\"}";
+  }
+  body += "]}";
+
+  bool any = false;
+  for (int k = 0; k < SERVER_N; k++) if (!dupOfEarlier(k)) any |= postTo(k, body);
+  if (any) {
+    lastOkResponse = millis();
+    postFailures = 0;
+    const uint32_t sentSeq = out[n - 1].seq;
+    xSemaphoreTake(fqMutex, portMAX_DELAY);
+    while (fqCount && (int32_t)(fq[fqHead].seq - sentSeq) <= 0) { fqHead = (fqHead + 1) % FQ_N; fqCount--; }
+    xSemaphoreGive(fqMutex);
+  } else {
+    postFailures++;   // дараалалд үлдэнэ → дараагийн удаа дахин илгээнэ
+  }
+}
+
 // HTTP хүсэлт 50–500 мс блоклодог тул тусдаа task-д ажиллуулна → OLED болон веб саатахгүй
 static void netTask(void*) {
   uint32_t last = 0;
   bool cloud = false;
   for (int k = 0; k < SERVER_N; k++) cloud |= isHttps(k) && !placeholder(k);
+  featureMode = FEATURE_MODE == 1 || (FEATURE_MODE == -1 && cloud);
+  if (featureMode) {
+    fqMutex = xSemaphoreCreateMutex();
+    xTaskCreate(featTask, "feat", 6144, nullptr, 3, nullptr);
+    Serial.println("[NET] интернэт горим: шинж чанар илгээнэ (тайван 10 с, хөдөлгөөнтэй 2 с, цохилтод шууд)");
+    while (true) {
+      featureSend();
+      vTaskDelay(pdMS_TO_TICKS(20));
+    }
+  }
   const uint32_t every = cloud ? SEND_EVERY_CLOUD_MS : SEND_EVERY_MS;
   while (true) {
     uint32_t now = millis();
@@ -786,9 +1000,14 @@ void loop() {
   if (now - lastDraw >= 100) { lastDraw = now; drawScreen(); }
   if (now - lastLog >= 5000) {
     lastLog = now;
-    Serial.printf("[STAT] buffer=%u dropped=%lu label=%s %d%% fails=%lu\n",
-                  (unsigned)ringCount, (unsigned long)droppedSamples, lastLabel, lastConfidence,
-                  (unsigned long)postFailures);
+    if (featureMode)
+      Serial.printf("[STAT] queue=%u lost=%lu label=%s %d%% fails=%lu\n",
+                    (unsigned)fqCount, (unsigned long)fwDropped, lastLabel, lastConfidence,
+                    (unsigned long)postFailures);
+    else
+      Serial.printf("[STAT] buffer=%u dropped=%lu label=%s %d%% fails=%lu\n",
+                    (unsigned)ringCount, (unsigned long)droppedSamples, lastLabel, lastConfidence,
+                    (unsigned long)postFailures);
   }
   delay(2);
 }

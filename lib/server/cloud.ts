@@ -1,8 +1,8 @@
 import { Redis } from "@upstash/redis";
 import { emptyDurations } from "../activities";
-import type { Activity, Alert, DeviceResponse, DeviceStatus, GpsFix, IngestPayload, Prediction, SensorSample, Segment, Snapshot } from "../types";
+import type { Activity, Alert, DeviceResponse, DeviceStatus, FeatureIngestPayload, GpsFix, IngestPayload, Prediction, SensorSample, Segment, Snapshot } from "../types";
 import { alignClock, type DeviceClock } from "./clock";
-import { buildSnapshot, ingest, lastFall, startOfToday, toDeviceResponse } from "./pipeline";
+import { buildSnapshot, getStab, ingest, ingestFeatures, lastFall, setStab, startOfToday, toDeviceResponse, type Stab } from "./pipeline";
 import { MemoryRepository } from "./store";
 
 /**
@@ -44,6 +44,8 @@ interface Blob {
   gps: GpsFix | null;
   clock?: DeviceClock;
   lastFall?: number;
+  /** Тогтворжуулалтын төлөв — өөр instance дээр ажилласан ч ангилал үсрэхгүй */
+  stab?: Stab;
 }
 
 const pack = (s: SensorSample): Packed => [s.t, s.ax, s.ay, s.az, s.gx, s.gy, s.gz];
@@ -71,17 +73,28 @@ function overlap(seg: Segment, a: number, b: number) {
   return Math.max(0, Math.min(seg.end, b) - Math.max(seg.start, a));
 }
 
-/** ESP32 → POST /api/ingest (үүлэн горим) */
-export async function cloudIngest(body: IngestPayload): Promise<DeviceResponse> {
+/** ESP32 → POST /api/ingest (үүлэн горим): түүхий хэмжилт эсвэл шинж чанарын багц */
+export async function cloudIngest(body: IngestPayload | FeatureIngestPayload): Promise<DeviceResponse> {
   const id = body.deviceId;
   const prev = await redis!.get<Blob>(devKey(id));
   const now = Date.now();
   const day = startOfToday(now);
 
-  const { samples, clock } = alignClock(body.samples, prev?.clock, now);
   const repo = load(prev);
   if (prev?.lastFall) lastFall.set(id, prev.lastFall);
-  const pred = await ingest({ ...body, samples }, {}, repo);
+  setStab(id, prev?.stab);
+  let pred: Prediction | null;
+  let clock: DeviceClock;
+  if ("windows" in body && Array.isArray(body.windows)) {
+    const aligned = alignClock(body.windows, prev?.clock, now);
+    clock = aligned.clock;
+    pred = await ingestFeatures({ ...body, windows: aligned.samples }, repo);
+  } else {
+    const raw = body as IngestPayload;
+    const aligned = alignClock(raw.samples, prev?.clock, now);
+    clock = aligned.clock;
+    pred = await ingest({ ...raw, samples: aligned.samples }, {}, repo);
+  }
 
   const { device, state, alertSeq } = repo.exportDevice(id);
   const lastT = state.samples.length ? state.samples[state.samples.length - 1].t : now;
@@ -114,10 +127,11 @@ export async function cloudIngest(body: IngestPayload): Promise<DeviceResponse> 
     gps: state.gps,
     clock,
     lastFall: lastFall.get(id),
+    stab: getStab(id),
   };
   writes.push(redis!.set(devKey(id), blob, { ex: TTL }));
   // Шинэ эсвэл дахин холбогдсон төхөөрөмжийг "идэвхтэй" болгоно (байнга бичихгүй — командын тоо хэмнэнэ)
-  if (!prev || now - prev.device.lastSeen > 10_000) writes.push(redis!.set(ACTIVE_KEY, id, { ex: TTL }));
+  if (!prev || now - prev.device.lastSeen > 30_000) writes.push(redis!.set(ACTIVE_KEY, id, { ex: TTL }));
   await Promise.all(writes);
   return toDeviceResponse(pred ?? prev?.pred ?? null);
 }

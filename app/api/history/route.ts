@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { requireSession } from "@/lib/server/guard";
 import { historyDeviceId, startOfToday } from "@/lib/server/pipeline";
 import { ensureSimulator } from "@/lib/server/simulator";
 import { getRepository } from "@/lib/server/store";
@@ -13,6 +14,9 @@ export const dynamic = "force-dynamic";
  *   days     — сүүлийн 30 өдрийн өдөр тутмын нийлбэр (ангилал тус бүрийн ms)
  */
 export async function GET(req: Request) {
+  const denied = await requireSession();
+  if (denied) return denied;
+
   const url = new URL(req.url);
   if (cloudEnabled) return NextResponse.json({ days: [], ...(await cloudHistory(url.searchParams.get("device"))) });
   const device = url.searchParams.get("device") ?? historyDeviceId();

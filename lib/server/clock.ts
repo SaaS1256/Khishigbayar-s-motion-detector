@@ -9,7 +9,7 @@ export interface DeviceClock {
  * Төхөөрөмж millis() илгээдэг тул серверийн цагт шилжүүлнэ.
  * Төхөөрөмж бүрийн зөрүүг хадгалж, багц хоорондын цагийн үсрэлтээс сэргийлнэ.
  */
-export function alignClock(samples: SensorSample[], prev: DeviceClock | undefined, now = Date.now()) {
+export function alignClock<T extends { t: number } = SensorSample>(samples: T[], prev: DeviceClock | undefined, now = Date.now()) {
   const last = samples[samples.length - 1].t;
   let offset: number;
   if (Math.abs(now - last) <= 60_000) offset = 0; // төхөөрөмж бодит цаг илгээсэн
