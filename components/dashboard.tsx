@@ -185,10 +185,7 @@ export function LocationCard({ snap }: { snap: Snapshot }) {
             </a>
           </div>
         ) : (
-          <p className="text-[13px] text-muted">
-            Байршил алга. Hotspot цацаж буй утсанд үнэгүй <b className="text-ink">OwnTracks</b> апп суулгаж холбоход энд газрын зураг
-            гарна (заавар: Төхөөрөмж хуудас).
-          </p>
+          <p className="text-[13px] text-muted">Байршил алга</p>
         )}
       </div>
       {g && (

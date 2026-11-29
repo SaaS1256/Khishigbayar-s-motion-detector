@@ -220,12 +220,12 @@ export function LiveSensorCard() {
                 onClick={wake}
                 className="rounded-xl bg-card px-4 py-3 text-center text-[13px] shadow-sm ring-1 ring-sep transition hover:ring-[#2a61fd]"
               >
-                <b className="block text-[14px] text-ink">Хэмнэлтийн горим</b>
-                <span className="text-muted">5 мин хөдөлгөөнгүй тул дохио түр зогссон — дарж үргэлжлүүлэх</span>
+                <b className="block text-[14px] text-ink">Дохио түр зогссон</b>
+                <span className="text-muted">Дарж үргэлжлүүлэх</span>
               </button>
             ) : (
               <p className="rounded-xl bg-card px-4 py-3 text-center text-[13px] text-muted shadow-sm ring-1 ring-sep">
-                Бугуйвч дохиогоо илгээж эхлэх хүртэл ≤30 сек хүлээнэ үү…
+                Дохио хүлээж байна…
               </p>
             )}
           </div>
@@ -242,7 +242,7 @@ export function LiveSensorCard() {
         </span>
         <span>
           {secure
-            ? "Интернэтээр: ESP32 → сервер → веб (≈2 сек хоцролт, 25 Hz)"
+            ? null
             : ws.url
               ? `${ws.url} · ${WS_LABEL[ws.state]}`
               : "ESP32-ийн IP хүлээж байна"}
