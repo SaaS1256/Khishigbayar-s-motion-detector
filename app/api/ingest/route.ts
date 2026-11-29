@@ -5,6 +5,7 @@ import { alignClock, type DeviceClock } from "@/lib/server/clock";
 import { cloudEnabled, cloudIngest } from "@/lib/server/cloud";
 import { FOREST } from "@/lib/server/forest";
 import { decodeRaw, viewerActive } from "@/lib/server/rawsig";
+import { notifyAlerts, takeAlerts } from "@/lib/server/push";
 
 export const dynamic = "force-dynamic";
 
@@ -60,6 +61,7 @@ export async function POST(req: Request) {
     clocks.set(body.deviceId, aligned.clock);
     const raw = decodeRaw(body.rs).map((x) => ({ ...x, t: x.t + aligned.clock.offset }));
     const pred = await ingestFeatures({ ...payload, windows: aligned.samples }, undefined, raw);
+    await notifyAlerts(takeAlerts()); // уналт гарсан бол утас/хөтөч рүү мэдэгдэл
     return NextResponse.json(toDeviceResponse(pred, viewerActive()));
   }
 
@@ -77,5 +79,6 @@ export async function POST(req: Request) {
   clocks.set(raw.deviceId, clock);
 
   const pred = await ingest({ ...raw, samples });
+  await notifyAlerts(takeAlerts());
   return NextResponse.json(toDeviceResponse(pred));
 }

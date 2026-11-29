@@ -55,6 +55,11 @@ function secret(): Buffer {
 
 const b64url = (b: Buffer) => b.toString("base64url");
 
+/** Нэг нууцаас өөр зориулалтын түлхүүр гаргах (жишээ нь Web Push-ийн VAPID) — тусдаа env шаардахгүй */
+export function deriveKey(label: string): Buffer {
+  return createHmac("sha256", secret()).update(`motioncare:${label}`).digest();
+}
+
 function sign(payload: string): string {
   return b64url(createHmac("sha256", secret()).update(payload).digest());
 }

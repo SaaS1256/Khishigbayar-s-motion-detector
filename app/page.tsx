@@ -3,6 +3,7 @@
 import { useLive } from "@/components/LiveProvider";
 import { AlertsCard, CurrentActivityCard, LocationCard, ScoresCard } from "@/components/dashboard";
 import { LiveSensorCard } from "@/components/LiveSensorCard";
+import { PushCard } from "@/components/PushCard";
 import { PageTitle, Skeleton } from "@/components/ui";
 
 const WEEKDAYS = ["Ням", "Даваа", "Мягмар", "Лхагва", "Пүрэв", "Баасан", "Бямба"];
@@ -31,6 +32,7 @@ export default function SummaryPage() {
           </div>
           <div className="space-y-4">
             <AlertsCard snap={snap} />
+            <PushCard />
             <LocationCard snap={snap} />
             <ScoresCard snap={snap} />
           </div>

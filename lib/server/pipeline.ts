@@ -4,6 +4,7 @@ import type { Activity, DeviceResponse, FeatureIngestPayload, IngestPayload, Pre
 import { createClassifier, ForestClassifier, type Classifier } from "./classifier";
 import { decodeFeatures } from "./features";
 import { getPhoneLocation, newestGps } from "./location";
+import { queueAlert } from "./push";
 import { getRepository, type MemoryRepository } from "./store";
 
 // ML үйлчилгээ рүү сүүлийн 3 сек-ийг илгээнэ. service.py загварын сурсан уртаар (train2.py --window → model.window_)
@@ -142,13 +143,15 @@ function applyPrediction(raw: Prediction, peakG: number, repo: MemoryRepository,
 
   if (fallConfirmed && now - (lastFall.get(raw.deviceId) ?? 0) > 30_000) {
     lastFall.set(raw.deviceId, now);
-    repo.addAlert({
+    const alert = repo.addAlert({
       deviceId: raw.deviceId,
       t: now,
       kind: "fall",
       message: "Уналт илэрлээ",
       gps: newestGps(repo.getGps(raw.deviceId), getPhoneLocation()) ?? undefined,
     });
+    // Хүсэлтийн төгсгөлд Web Push-ээр илгээнэ (demo/simulator-ийн уналтыг илгээхгүй)
+    if (!repo.getDevice(raw.deviceId)?.simulated) queueAlert(alert);
   }
   return pred;
 }

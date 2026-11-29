@@ -5,6 +5,9 @@ import { AppShell } from "@/components/AppShell";
 export const metadata: Metadata = {
   title: "Хөдөлгөөн таних систем",
   description: "MPU6050 + ESP32-S3 мэдрэгчийн өгөгдлөөр хүний хөдөлгөөнийг бодит хугацаанд таних эрүүл мэндийн туслах систем",
+  // iPhone: «Нүүр дэлгэцэд нэмэх» → апп мэт нээгдэж, Web Push мэдэгдэл авна
+  appleWebApp: { capable: true, title: "Асаргаа", statusBarStyle: "default" },
+  icons: { icon: "/icon-192.png", apple: "/apple-touch-icon.png" },
 };
 
 export const viewport: Viewport = {

@@ -6,6 +6,7 @@ import { buildSnapshot, getStab, ingest, ingestFeatures, lastFall, offlineAfter,
 import { MemoryRepository } from "./store";
 import { decodeRaw } from "./rawsig";
 import { newestGps } from "./location";
+import { notifyAlerts, takeAlerts } from "./push";
 
 /**
  * Үүлэн горим (Vercel + Upstash Redis).
@@ -146,6 +147,7 @@ export async function cloudIngest(body: IngestPayload | FeatureIngestPayload): P
   // Шинэ эсвэл дахин холбогдсон төхөөрөмжийг "идэвхтэй" болгоно (байнга бичихгүй — командын тоо хэмнэнэ)
   if (!prev || now - prev.device.lastSeen > offlineAfter(prev.device)) writes.push(redis!.set(ACTIVE_KEY, id, { ex: TTL }));
   await Promise.all(writes);
+  await notifyAlerts(takeAlerts()); // уналт гарсан бол утас/хөтөч рүү мэдэгдэл (зөвхөн тэр үед 1 команд)
   return toDeviceResponse(pred ?? prev?.pred ?? null, Boolean(viewer));
 }
 
