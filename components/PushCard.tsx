@@ -73,7 +73,7 @@ export function PushCard() {
       if (!r.ok) throw new Error("сервер бүртгэсэнгүй");
       setEndpoint(sub.endpoint);
       setState("on");
-      setMsg("Асаалаа. «Туршиж үзэх» дарж шалгана уу.");
+      setMsg(null);
     } catch (e) {
       setState("off");
       setMsg(`Асаасангүй: ${(e as Error).message}`);
@@ -99,7 +99,7 @@ export function PushCard() {
     setMsg("Илгээж байна…");
     const r = await fetch("/api/push/test", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ endpoint }) });
     const j = (await r.json().catch(() => ({}))) as { ok?: boolean; error?: string };
-    setMsg(j.ok ? "Илгээлээ — хэдэн секундэд мэдэгдэл ирнэ." : `Алдаа: ${j.error ?? r.status}`);
+    setMsg(j.ok ? "Илгээлээ" : `Алдаа: ${j.error ?? r.status}`);
   }
 
   const btn = "rounded-xl px-3.5 py-2 text-[13px] font-semibold transition disabled:opacity-50";
@@ -107,37 +107,22 @@ export function PushCard() {
     <Card>
       <CardHeader icon={<Bell size={18} />} title="Уналтын мэдэгдэл" color="#141414" meta={state === "on" ? "асаалттай" : undefined} />
       {state === "loading" && <p className="text-[13px] text-muted">Шалгаж байна…</p>}
-      {state === "unsupported" && <p className="text-[13px] text-muted">Энэ хөтөч мэдэгдэл дэмжихгүй байна. Chrome, Edge эсвэл Safari ашиглана уу.</p>}
+      {state === "unsupported" && <p className="text-[13px] text-muted">Энэ хөтөч мэдэгдэл дэмжихгүй.</p>}
       {state === "ios-install" && (
-        <div className="space-y-2 text-[13px] text-muted">
-          <p>
-            iPhone дээр мэдэгдэл авахын тулд сайтыг <b className="text-ink">Нүүр дэлгэцэд</b> нэмнэ:
-          </p>
-          <ol className="list-decimal space-y-1 pl-5">
-            <li>Safari-ийн доод талын <b className="text-ink">Хуваалцах ⬆</b> товч</li>
-            <li>
-              <b className="text-ink">Add to Home Screen</b> (Нүүр дэлгэцэд нэмэх)
-            </li>
-            <li>Нүүр дэлгэц дээрх «Асаргаа» аппаас нэвтэрч, энд «Мэдэгдэл асаах» дарна</li>
-          </ol>
-        </div>
-      )}
-      {state === "denied" && (
         <p className="text-[13px] text-muted">
-          Мэдэгдлийг хориглосон байна. Хөтчийн тохиргоо (🔒 → Notifications / Мэдэгдэл) хэсгээс энэ сайтад зөвшөөрөөд хуудсыг дахин ачаална уу.
+          Safari → Хуваалцах ⬆ → <b className="text-ink">Add to Home Screen</b>
         </p>
       )}
-      {(state === "off" || state === "busy") && !msg?.startsWith("Асаалаа") && (
-        <div className="space-y-3">
-          <p className="text-[13px] text-muted">Уналт илэрмэгц энэ утас / компьютер руу сайт хаалттай байсан ч мэдэгдэл ирнэ.</p>
+      {state === "denied" && <p className="text-[13px] text-muted">Хөтчийн тохиргооноос мэдэгдлийг зөвшөөрнө үү.</p>}
+      {(state === "off" || state === "busy") && (
+        <div>
           <button onClick={enable} disabled={state === "busy"} className={`${btn} bg-[#2a61fd] text-white hover:opacity-90`}>
             {state === "busy" ? "Түр хүлээнэ үү…" : "Мэдэгдэл асаах"}
           </button>
         </div>
       )}
       {state === "on" && (
-        <div className="space-y-3">
-          <p className="text-[13px] text-muted">Энэ төхөөрөмж уналтын мэдэгдэл авна.</p>
+        <div>
           <div className="flex gap-2">
             <button onClick={test} className={`${btn} bg-[#2a61fd] text-white hover:opacity-90`}>
               Туршиж үзэх
