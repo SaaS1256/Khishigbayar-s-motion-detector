@@ -4,6 +4,7 @@ import type { Activity, Alert, DeviceResponse, DeviceStatus, FeatureIngestPayloa
 import { alignClock, type DeviceClock } from "./clock";
 import { buildSnapshot, getStab, ingest, ingestFeatures, lastFall, setStab, startOfToday, toDeviceResponse, type Stab } from "./pipeline";
 import { MemoryRepository } from "./store";
+import { decodeRaw } from "./rawsig";
 
 /**
  * Үүлэн горим (Vercel + Upstash Redis).
@@ -27,6 +28,8 @@ const KEEP_SAMPLES_MS = 3_000; // ангиллын цонх 2 сек + нөөц
 const KEEP_SEGMENTS = 60; // timeline-д харуулах тоо
 const TTL = 7 * 24 * 3600; // сек
 const ACTIVE_KEY = "mc:active";
+/** Самбар нээлттэй эсэх (15 сек амьдарна) — төхөөрөмжид түүхий дохио илгээх эсэхийг хэлнэ */
+const VIEWER_KEY = "mc:viewer";
 const devKey = (id: string) => `mc:dev:${id}`;
 const segKey = (id: string, day: number) => `mc:segs:${id}:${day}`;
 
@@ -76,7 +79,8 @@ function overlap(seg: Segment, a: number, b: number) {
 /** ESP32 → POST /api/ingest (үүлэн горим): түүхий хэмжилт эсвэл шинж чанарын багц */
 export async function cloudIngest(body: IngestPayload | FeatureIngestPayload): Promise<DeviceResponse> {
   const id = body.deviceId;
-  const prev = await redis!.get<Blob>(devKey(id));
+  // Төхөөрөмжийн төлөв + "самбар нээлттэй юу" — нэг MGET (нэг команд)
+  const [prev, viewer] = await redis!.mget<[Blob | null, unknown]>(devKey(id), VIEWER_KEY);
   const now = Date.now();
   const day = startOfToday(now);
 
@@ -88,7 +92,8 @@ export async function cloudIngest(body: IngestPayload | FeatureIngestPayload): P
   if ("windows" in body && Array.isArray(body.windows)) {
     const aligned = alignClock(body.windows, prev?.clock, now);
     clock = aligned.clock;
-    pred = await ingestFeatures({ ...body, windows: aligned.samples }, repo);
+    const raw = decodeRaw((body as FeatureIngestPayload).rs).map((x) => ({ ...x, t: x.t + aligned.clock.offset }));
+    pred = await ingestFeatures({ ...body, windows: aligned.samples }, repo, raw);
   } else {
     const raw = body as IngestPayload;
     const aligned = alignClock(raw.samples, prev?.clock, now);
@@ -133,7 +138,7 @@ export async function cloudIngest(body: IngestPayload | FeatureIngestPayload): P
   // Шинэ эсвэл дахин холбогдсон төхөөрөмжийг "идэвхтэй" болгоно (байнга бичихгүй — командын тоо хэмнэнэ)
   if (!prev || now - prev.device.lastSeen > 30_000) writes.push(redis!.set(ACTIVE_KEY, id, { ex: TTL }));
   await Promise.all(writes);
-  return toDeviceResponse(pred ?? prev?.pred ?? null);
+  return toDeviceResponse(pred ?? prev?.pred ?? null, Boolean(viewer));
 }
 
 async function resolveDevice(deviceId: string | null): Promise<{ id: string | null; blob: Blob | null }> {
@@ -143,7 +148,15 @@ async function resolveDevice(deviceId: string | null): Promise<{ id: string | nu
 }
 
 /** Веб → GET /api/live?device=<id>&since=<t>: хураангуй төлөв + шинэ хэмжилтүүд */
+let viewerMarkedAt = 0;
+
 export async function cloudLive(deviceId: string | null, since: number) {
+  // Самбар нээлттэйг төхөөрөмжид мэдэгдэнэ (instance бүрээс 5 сек-д нэг удаа л бичнэ — команд хэмнэнэ)
+  const now = Date.now();
+  if (now - viewerMarkedAt > 5_000) {
+    viewerMarkedAt = now;
+    await redis!.set(VIEWER_KEY, 1, { ex: 15 });
+  }
   const { id, blob } = await resolveDevice(deviceId);
   if (!id || !blob) return { deviceId: null, snap: buildSnapshot(null, new MemoryRepository()), samples: [] as SensorSample[] };
   const repo = load(blob);

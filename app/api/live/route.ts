@@ -4,6 +4,7 @@ import { cloudEnabled, cloudLive } from "@/lib/server/cloud";
 import { activeDeviceId, buildSnapshot } from "@/lib/server/pipeline";
 import { ensureSimulator } from "@/lib/server/simulator";
 import { getRepository } from "@/lib/server/store";
+import { markViewer } from "@/lib/server/rawsig";
 
 export const dynamic = "force-dynamic";
 
@@ -23,6 +24,7 @@ export async function GET(req: Request) {
     return NextResponse.json(await cloudLive(device, since), { headers: { "cache-control": "no-store" } });
   }
   ensureSimulator();
+  markViewer();
   const id = device ?? activeDeviceId();
   const samples = id ? getRepository().getWindow(id, 8000).filter((s) => s.t > since) : [];
   return NextResponse.json({ deviceId: id, snap: buildSnapshot(id), samples }, { headers: { "cache-control": "no-store" } });

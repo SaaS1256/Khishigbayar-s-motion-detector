@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import { ACTIVITIES } from "../activities";
-import type { Activity, DeviceResponse, FeatureIngestPayload, IngestPayload, Prediction, Snapshot } from "../types";
+import type { Activity, DeviceResponse, FeatureIngestPayload, IngestPayload, Prediction, SensorSample, Snapshot } from "../types";
 import { createClassifier, ForestClassifier, type Classifier } from "./classifier";
 import { decodeFeatures } from "./features";
 import { getRepository, type MemoryRepository } from "./store";
@@ -154,6 +154,8 @@ function applyPrediction(raw: Prediction, peakG: number, repo: MemoryRepository,
 export async function ingestFeatures(
   p: FeatureIngestPayload,
   repo: MemoryRepository = getRepository(),
+  /** Самбарт харуулах түүхий дохио (серверийн цагт шилжүүлсэн) — ангилалд ашиглахгүй */
+  raw: SensorSample[] = [],
 ): Promise<Prediction | null> {
   const now = Date.now();
   repo.upsertDevice({
@@ -167,6 +169,15 @@ export async function ingestFeatures(
     name: p.deviceId,
   });
   if (p.gps) repo.setGps(p.deviceId, { ...p.gps, t: p.gps.t ?? now });
+  if (raw.length) {
+    // Дахин илгээгдсэн (сүлжээ тасарсны дараа) хэмжилтийг давхар нэмэхгүй
+    const prevT = repo.getWindow(p.deviceId, 1).at(-1)?.t ?? -Infinity;
+    const fresh = raw.filter((s) => s.t > prevT);
+    if (fresh.length) {
+      repo.addSamples(p.deviceId, fresh);
+      bus.emit("samples", p.deviceId, fresh);
+    }
+  }
 
   let last: Prediction | null = null;
   let lastT = repo.latestPrediction(p.deviceId)?.t ?? -Infinity;
@@ -182,8 +193,9 @@ export async function ingestFeatures(
   return last;
 }
 
-export function toDeviceResponse(pred: Prediction | null): DeviceResponse {
+export function toDeviceResponse(pred: Prediction | null, live?: boolean): DeviceResponse {
   return {
+    ...(live ? { live: true } : {}),
     ok: true,
     activity: pred?.activity ?? null,
     label: pred ? ACTIVITIES[pred.activity].short : null,

@@ -4,6 +4,7 @@ import type { FeatureIngestPayload, IngestPayload } from "@/lib/types";
 import { alignClock, type DeviceClock } from "@/lib/server/clock";
 import { cloudEnabled, cloudIngest } from "@/lib/server/cloud";
 import { FOREST } from "@/lib/server/forest";
+import { decodeRaw, viewerActive } from "@/lib/server/rawsig";
 
 export const dynamic = "force-dynamic";
 
@@ -15,9 +16,11 @@ const MAX_WINDOWS = 120; // ~2 минутын нөөц (сүлжээ тасар�
  * 1) Түүхий хэмжилт (локал Wi-Fi):
  *    { deviceId, samples: [{t,ax,ay,az,gx,gy,gz}], gps?, battery?, rssi? }
  * 2) Шинж чанар (интернэт / утасны hotspot, firmware тооцоолно):
- *    { deviceId, fv: 1, w: 60, windows: [{ t, pk, f: "<base64 45×float32>", ev? }], gps?, battery?, rssi? }
+ *    { deviceId, fv: 1, w: 60, windows: [{ t, pk, f: "<base64 45×float32>", ev? }], rs?, gps?, battery?, rssi? }
+ *    rs = { t, dt: 40, d: "<base64 N×6×int16>" } — самбарт харуулах түүхий дохио (хэн нэгэн харж байх үед л)
  *
- * Хариу: { ok, activity, label, confidence, alert }  ← төхөөрөмж OLED / buzzer-т ашиглана
+ * Хариу: { ok, activity, label, confidence, alert, live? }  ← төхөөрөмж OLED / buzzer-т ашиглана;
+ *        live: true → самбар нээлттэй, төхөөрөмж 1 сек тутам түүхий дохиотой илгээнэ
  */
 export async function POST(req: Request) {
   const key = process.env.DEVICE_API_KEY;
@@ -55,8 +58,9 @@ export async function POST(req: Request) {
     if (cloudEnabled) return NextResponse.json(await cloudIngest(payload));
     const aligned = alignClock(windows, clocks.get(body.deviceId));
     clocks.set(body.deviceId, aligned.clock);
-    const pred = await ingestFeatures({ ...payload, windows: aligned.samples });
-    return NextResponse.json(toDeviceResponse(pred));
+    const raw = decodeRaw(body.rs).map((x) => ({ ...x, t: x.t + aligned.clock.offset }));
+    const pred = await ingestFeatures({ ...payload, windows: aligned.samples }, undefined, raw);
+    return NextResponse.json(toDeviceResponse(pred, viewerActive()));
   }
 
   const raw = body as IngestPayload;

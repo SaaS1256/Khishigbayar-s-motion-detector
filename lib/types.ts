@@ -44,6 +44,18 @@ export interface FeatureWindow {
   ev?: number;
 }
 
+/**
+ * Вэб самбарт дохио харуулах түүхий хэмжилт (интернэт горимд, хэн нэгэн самбар харж байх үед л илгээнэ).
+ * Хэмжилт бүр 6 × int16 little-endian: ax, ay, az (mg = g×1000), gx, gy, gz (0.1 °/s) → base64.
+ */
+export interface RawBlock {
+  /** Сүүлийн хэмжилтийн хугацаа (төхөөрөмжийн millis) */
+  t: number;
+  /** Хэмжилт хоорондын хугацаа, ms (25 Hz → 40) */
+  dt: number;
+  d: string;
+}
+
 export interface FeatureIngestPayload {
   deviceId: string;
   /** Шинж чанарын хувилбар (lib/server/features.ts ↔ firmware features.h) */
@@ -51,6 +63,8 @@ export interface FeatureIngestPayload {
   /** Цонхны урт (хэмжилт) — загварын цонхтой таарах ёстой */
   w: number;
   windows: FeatureWindow[];
+  /** (Заавал биш) самбарт харуулах түүхий дохио — ангилалд ашиглахгүй */
+  rs?: RawBlock;
   gps?: Omit<GpsFix, "t"> & { t?: number };
   battery?: number;
   rssi?: number;
@@ -116,4 +130,6 @@ export interface DeviceResponse {
   label: string | null;
   confidence: number | null;
   alert: boolean;
+  /** true = хэн нэгэн самбар харж байна → төхөөрөмж түүхий дохиог 1 сек тутам хамт илгээнэ */
+  live?: boolean;
 }

@@ -4,6 +4,7 @@ import { activeDeviceId, bus, buildSnapshot } from "@/lib/server/pipeline";
 import { getRepository } from "@/lib/server/store";
 import type { SensorSample } from "@/lib/types";
 import { ensureSimulator } from "@/lib/server/simulator";
+import { markViewer } from "@/lib/server/rawsig";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -54,7 +55,11 @@ export async function GET(req: Request) {
       const onSamples = (deviceId: string, samples: SensorSample[]) => {
         if (deviceId === activeDeviceId()) sendSamples(deviceId, samples);
       };
-      const heartbeat = setInterval(send, 2000);
+      markViewer();
+      const heartbeat = setInterval(() => {
+        markViewer(); // самбар нээлттэй → төхөөрөмж түүхий дохиог хамт илгээнэ (интернэт горим)
+        send();
+      }, 2000);
       bus.on("update", onUpdate);
       bus.on("samples", onSamples);
       send();

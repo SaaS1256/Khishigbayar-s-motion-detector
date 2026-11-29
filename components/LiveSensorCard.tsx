@@ -112,8 +112,10 @@ function useScope(stream: React.RefObject<SampleStream>) {
       const css = { muted: cs.getPropertyValue("--muted") || "#8e8e93", sep: cs.getPropertyValue("--sep") || "#ddd" };
       ctx.clearRect(0, 0, w, h);
       if (st.samples.length) {
-        const since = Math.min(performance.now() - st.arrivedAt, 1000);
-        const tEnd = st.lastT - LAG_MS + since;
+        // Багц ирэх давтамжаас хамаарч хоцролтыг тохируулна: WebSocket/локал ~0.3 сек, интернэт ~1.2 сек
+        const lag = Math.min(Math.max(LAG_MS, st.gap + 200), 2500);
+        const since = Math.min(performance.now() - st.arrivedAt, lag);
+        const tEnd = st.lastT - lag + since;
         const gap = 10;
         const ph = (h - gap) / 2;
         drawPanel(ctx, 0, ph, w, st.samples, tEnd, ACC, 2, "g", css);

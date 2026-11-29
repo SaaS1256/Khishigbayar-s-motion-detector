@@ -14,6 +14,8 @@ export interface SampleStream {
   deviceId: string | null;
   samples: SensorSample[];
   arrivedAt: number;
+  /** Багц хоорондын дундаж хугацаа (ms) — интернэтээр ~1 сек тутам ирдэг тул графикийг тэр хэмжээгээр хоцроож гөлгөр гүйлгэнэ */
+  gap: number;
   lastT: number;
   source: "ws" | "sse" | null;
 }
@@ -48,7 +50,10 @@ function pushSamples(st: SampleStream, id: string, source: "ws" | "sse", samples
   const cut = st.samples.findIndex((s) => s.t >= lastT - BUFFER_MS);
   if (cut > 0) st.samples.splice(0, cut);
   st.lastT = lastT;
-  st.arrivedAt = performance.now();
+  const nowMs = performance.now();
+  const dt = nowMs - st.arrivedAt;
+  if (st.arrivedAt && dt < 5000) st.gap = st.gap ? st.gap * 0.8 + dt * 0.2 : dt;
+  st.arrivedAt = nowMs;
 }
 
 /**
@@ -60,7 +65,7 @@ function pushSamples(st: SampleStream, id: string, source: "ws" | "sse", samples
 export function LiveProvider({ children }: { children: React.ReactNode }) {
   const [snap, setSnap] = useState<Snapshot | null>(null);
   const [conn, setConn] = useState<Conn>("connecting");
-  const stream = useRef<SampleStream>({ deviceId: null, samples: [], arrivedAt: 0, lastT: 0, source: null });
+  const stream = useRef<SampleStream>({ deviceId: null, samples: [], arrivedAt: 0, gap: 0, lastT: 0, source: null });
   const wsAlive = useRef(0);
   const [wsState, setWsState] = useState<WsState>("off");
   const [manual, setManualState] = useState("");
@@ -92,7 +97,7 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
       pushSamples(stream.current, "sse:" + deviceId, "sse", samples);
     };
 
-    // Үүлэн (Vercel) горим: /api/live-аас 0.5 сек тутам хураангуй төлөв + шинэ хэмжилт авна
+    // Үүлэн (Vercel) горим: /api/live-аас 1 сек тутам хураангуй төлөв + шинэ хэмжилт авна
     let cloudTimer: ReturnType<typeof setTimeout> | null = null;
     let cloudDevice: string | null = null;
     const cloudPoll = async () => {
@@ -114,7 +119,8 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
       } catch {
         setConn("reconnecting");
       }
-      cloudTimer = setTimeout(cloudPoll, 500);
+      // Төхөөрөмж самбар нээлттэй үед 1 сек тутам илгээдэг → 1 сек тутам асуухад хангалттай (Redis-ийн команд хэмнэнэ)
+      cloudTimer = setTimeout(cloudPoll, 1000);
     };
 
     const connect = () => {

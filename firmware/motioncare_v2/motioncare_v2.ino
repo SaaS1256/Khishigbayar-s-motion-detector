@@ -82,6 +82,9 @@ static const uint8_t  EVENT_OFFSETS[] = {20, 30, 40};  // цохилтыг цо�
 static const uint32_t SEND_STILL_MS  = 10000; // тайван үед (суух, хэвтэх …) 10 сек тутам
 static const uint32_t SEND_MOVING_MS = 2000;  // хөдөлгөөнтэй үед 2 сек тутам
 static const uint32_t SEND_EVENT_MS  = 1000;  // цохилтын дараах 4 сек: 1 сек тутам (уналтыг хурдан баталгаажуулна)
+static const uint32_t SEND_LIVE_MS   = 1000;  // хэн нэгэн самбар харж байхад (сервер "live":true) 1 сек тутам + түүхий дохио
+static const uint8_t  RAW_DECIM      = 2;     // самбарт 50 Hz-ийн 2 хэмжилт тутмын 1 → 25 Hz (мобайл дата хэмнэнэ)
+static const uint16_t RAW_MAX        = 60;    // нэг хүсэлтэд дээд тал нь 60 хэмжилт (2.4 сек @ 25 Hz)
 static const float    MOVING_STD_G   = 0.05f; // |a|-ийн std ≥ 0.05 g бол хөдөлгөөнтэй
 static const uint16_t HIST_N        = 256;   // шинж чанар тооцох хэмжилтийн түүх (~5 сек)
 static const uint16_t FQ_N          = 64;    // илгээгээгүй цонхны дараалал (~1 мин, сүлжээ тасарвал)
@@ -135,6 +138,7 @@ static void fqPush(FWin& w);
 static bool makeWindow(uint32_t end, uint8_t ev, FWin& w);
 static void featTask(void*);
 static void featureSend();
+static String rawBlock(uint32_t& nextIdx);
 static void serialService();
 
 SemaphoreHandle_t i2cMutex;
@@ -568,6 +572,8 @@ static char     lastLabel[32] = "---";
 static int      lastConfidence = 0;
 static bool     lastAlert = false;
 static uint32_t lastOkResponse = 0;
+static volatile uint32_t liveUntil = 0;     // сервер "live":true гэвэл 15 сек — самбар нээлттэй
+static uint32_t rawNext = 0;                // дараагийн илгээх түүхий хэмжилтийн дугаар (hist)
 static uint32_t postFailures = 0;
 static portMUX_TYPE labelMux = portMUX_INITIALIZER_UNLOCKED;
 
@@ -631,6 +637,8 @@ static void parseResponse(const String& r) {
   i = r.indexOf("\"confidence\":");
   if (i >= 0) conf = (int)lroundf(r.substring(i + 13).toFloat() * 100.0f);
   bool alert = r.indexOf("\"alert\":true") >= 0;
+  // Аль нэг сервер "самбар нээлттэй" гэвэл 15 сек түүхий дохиог хамт илгээнэ (бусад сервер үүнийг унтраахгүй)
+  if (r.indexOf("\"live\":true") >= 0) liveUntil = millis() + 15000;
   portENTER_CRITICAL(&labelMux);
   if (label[0]) memcpy(lastLabel, label, sizeof(lastLabel));
   if (conf >= 0) lastConfidence = conf;
@@ -906,9 +914,11 @@ static void featureSend() {
   static uint32_t lastSend = 0;
   const uint32_t now = millis();
   if (WiFi.status() != WL_CONNECTED || eventPending) return;   // цохилтын цонх бэлэн болтол хүлээнэ (дараалал)
+  const bool live = (int32_t)(liveUntil - now) > 0;
   uint32_t every = now - lastEventMs < 4000 ? SEND_EVENT_MS
                  : (now - lastEventMs < 15000 || now - lastMovingMs < 4000 || lastAlert) ? SEND_MOVING_MS
                  : SEND_STILL_MS;
+  if (live && every > SEND_LIVE_MS) every = SEND_LIVE_MS;
   if (!eventQueued && now - lastSend < every) return;
 
   xSemaphoreTake(fqMutex, portMAX_DELAY);
@@ -920,7 +930,7 @@ static void featureSend() {
   lastSend = now;
 
   String body;
-  body.reserve(160 + n * 300);
+  body.reserve(160 + n * 300 + (live ? 80 + RAW_MAX * 16 : 0));
   body += "{\"deviceId\":" "\"" DEVICE_ID "\",\"fv\":1,\"w\":";
   body += String(FEAT_WINDOW);
   body += ",\"rssi\":";
@@ -936,13 +946,17 @@ static void featureSend() {
     body += b64enc((const uint8_t*)out[i].f, sizeof(out[i].f));   // 45 × float32 little-endian
     body += "\"}";
   }
-  body += "]}";
+  body += "]";
+  uint32_t rawEnd = 0;
+  if (live) body += rawBlock(rawEnd);   // самбарт харуулах дохио (ангилалд ашиглахгүй)
+  body += "}";
 
   bool any = false;
   for (int k = 0; k < SERVER_N; k++) if (!dupOfEarlier(k)) any |= postTo(k, body);
   if (any) {
     lastOkResponse = millis();
     postFailures = 0;
+    if (rawEnd) rawNext = rawEnd;
     const uint32_t sentSeq = out[n - 1].seq;
     xSemaphoreTake(fqMutex, portMAX_DELAY);
     while (fqCount && (int32_t)(fq[fqHead].seq - sentSeq) <= 0) { fqHead = (fqHead + 1) % FQ_N; fqCount--; }
@@ -950,6 +964,45 @@ static void featureSend() {
   } else {
     postFailures++;   // дараалалд үлдэнэ → дараагийн удаа дахин илгээнэ
   }
+}
+
+// Самбарт харуулах түүхий дохио: rawNext-ээс хойших хэмжилтийг 25 Hz болгож (2 тутмын 1),
+// 6 × int16 (mg, 0.1 °/s) → base64. ,"rs":{"t":<сүүлийн хэмжилтийн millis>,"dt":40,"d":"..."}
+// nextIdx — амжилттай илгээсний дараа rawNext-д онооно (алдаа гарвал дахин илгээгдэнэ).
+static String rawBlock(uint32_t& nextIdx) {
+  static Sample pick[RAW_MAX];
+  static uint8_t bytes[RAW_MAX * 12];
+  portENTER_CRITICAL(&ringMux);
+  const uint32_t total = histTotal;
+  uint32_t from = rawNext;
+  const uint32_t span = (uint32_t)RAW_MAX * RAW_DECIM;
+  if (from > total || total - from > span) from = total > span ? total - span : 0;   // анх эсвэл хэт хоцорсон
+  from = (from + RAW_DECIM - 1) / RAW_DECIM * RAW_DECIM;                             // 2-т хуваагдах дугаараас (давтамж жигд)
+  uint16_t n = 0;
+  uint32_t i = from;
+  for (; i < total && n < RAW_MAX; i += RAW_DECIM) pick[n++] = hist[i % HIST_N];
+  portEXIT_CRITICAL(&ringMux);
+  if (n == 0) return String();
+  for (uint16_t k = 0; k < n; k++) {
+    const float v[6] = { pick[k].ax * 1000.0f, pick[k].ay * 1000.0f, pick[k].az * 1000.0f,
+                         pick[k].gx * 10.0f, pick[k].gy * 10.0f, pick[k].gz * 10.0f };
+    for (int a = 0; a < 6; a++) {
+      long q = lroundf(v[a]);
+      if (q > 32767) q = 32767;
+      if (q < -32768) q = -32768;
+      const uint16_t u = (uint16_t)(int16_t)q;
+      bytes[k * 12 + a * 2] = u & 0xFF;          // little-endian
+      bytes[k * 12 + a * 2 + 1] = u >> 8;
+    }
+  }
+  nextIdx = i;
+  char head[64];
+  snprintf(head, sizeof(head), ",\"rs\":{\"t\":%lu,\"dt\":%u,\"d\":\"", (unsigned long)pick[n - 1].t,
+           (unsigned)(1000 / SAMPLE_HZ * RAW_DECIM));
+  String o(head);
+  o += b64enc(bytes, (size_t)n * 12);
+  o += "\"}";
+  return o;
 }
 
 // HTTP хүсэлт 50–500 мс блоклодог тул тусдаа task-д ажиллуулна → OLED болон веб саатахгүй
