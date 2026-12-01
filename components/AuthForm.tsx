@@ -67,8 +67,8 @@ export function AuthForm({ mode }: { mode: Mode }) {
   return (
     <div className="w-full max-w-sm">
       <div className="mb-6 flex flex-col items-center gap-3 text-center">
-        <span className="grid h-12 w-12 place-items-center rounded-[14px] bg-[#2a61fd]">
-          <span className="h-3 w-3 rounded-full bg-white" />
+        <span className="grid h-12 w-12 place-items-center rounded-[14px] border border-black/10 bg-white">
+          <span className="h-3 w-3 rounded-full bg-[#141414]" />
         </span>
         <div>
           <h1 className="text-[26px] font-bold tracking-tight">{isRegister ? "Бүртгүүлэх" : "Нэвтрэх"}</h1>

@@ -33,8 +33,8 @@ export function Nav() {
     <header className="sticky top-0 z-30 border-b border-sep bg-bg/80 backdrop-blur-xl">
       <div className="mx-auto flex h-16 max-w-6xl items-center gap-4 px-4 sm:px-6">
         <Link href="/" className="flex items-center gap-2.5">
-          <span className="grid h-8 w-8 place-items-center rounded-[9px] bg-[#2a61fd]">
-            <span className="h-2 w-2 rounded-full bg-white" />
+          <span className="grid h-8 w-8 place-items-center rounded-[9px] border border-black/10 bg-white">
+            <span className="h-2 w-2 rounded-full bg-[#141414]" />
           </span>
           <span className="hidden text-[18px] font-semibold tracking-tight sm:inline">B222230046</span>
         </Link>

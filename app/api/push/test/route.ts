@@ -13,7 +13,7 @@ export async function POST(req: Request) {
   if (!sub) return NextResponse.json({ ok: false, error: "энэ төхөөрөмж бүртгэлгүй — мэдэгдлийг дахин асаана уу" }, { status: 404 });
   const code = await sendPush(sub, {
     title: "✅ Мэдэгдэл ажиллаж байна",
-    body: "Уналт илэрвэл энэ төхөөрөмж рүү яг ингэж мэдэгдэл ирнэ.",
+    body: "",
     tag: "test",
     url: "/",
   });
